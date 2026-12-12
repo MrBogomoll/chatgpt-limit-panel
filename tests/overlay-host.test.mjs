@@ -18,6 +18,11 @@ function readerFor(read = () => quota) {
   return { calls: 0, closes: 0, read() { this.calls++; return read(this.calls); }, close() { this.closes++; } };
 }
 
+function quotaWithResets(availableCount, expiresAt) {
+  const credits = expiresAt === undefined ? undefined : [{ status: 'available', resetType: 'codexRateLimits', expiresAt }];
+  return { ...quota, rateLimitResetCredits: { availableCount, credits } };
+}
+
 async function until(predicate, message = 'condition', timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -263,6 +268,125 @@ test('pause stops reads and resume refreshes immediately without starting anothe
   await send('pause');
   await until(() => host.paused === true, 'second pause');
   assert((await events()).some(event => event.command === 'resume'));
+});
+
+test('fresh limits are visible while a missing reset date gets one shared follow-up read', { timeout: 6000 }, async t => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const reader = readerFor(call => call === 1 ? quotaWithResets(1) : pending);
+  const { host, views } = await fixtureHost(t, { reader, retryDelayMs: 5 });
+  const initial = await until(async () => (await views()).find(view => view.resets.availableCount === 1), 'reset count');
+  assert.equal(initial.rows[0].value, '38%');
+  assert.equal(initial.resets.time, '—');
+  assert.equal(initial.stale, false);
+  await until(() => reader.calls === 2, 'reset details read');
+  const refreshing = host.refresh();
+  assert.equal(host.refresh(), refreshing);
+  finish(quotaWithResets(1, instant / 1000 + 86400));
+  await refreshing;
+  const complete = await until(async () => (await views()).find(view => view.resets.expiresAt), 'reset date');
+  assert.deepEqual([complete.resets.date, complete.resets.time], ['24.10.2026', '17:00']);
+  assert.equal(reader.calls, 2);
+});
+
+test('a missing reset date is checked once per gap and positive count, including invalid or expired dates', { timeout: 6000 }, async t => {
+  let reply = quotaWithResets(0);
+  const reader = readerFor(() => reply);
+  const { host, views } = await fixtureHost(t, { reader, retryDelayMs: 5 });
+  await until(async () => (await views()).some(view => view.resets.availableCount === 0), 'zero resets');
+  assert.equal(reader.calls, 1);
+  async function check(next, expectedReads) {
+    reply = next;
+    const calls = reader.calls;
+    const result = await host.refresh();
+    assert.equal(reader.calls - calls, expectedReads);
+    return result;
+  }
+  await check(quotaWithResets(1, instant / 1000 - 1), 2);
+  await check(quotaWithResets(1, 'invalid'), 1);
+  await check(quotaWithResets(1), 1);
+  await check(quotaWithResets(2), 2);
+  await check(quotaWithResets(2), 1);
+  await check(quotaWithResets(2, instant / 1000 + 3600), 1);
+  const missing = await check(quotaWithResets(2), 2);
+  assert.equal(missing.bankedResets.expiresAt, null, 'do not reuse an old date');
+  await check(quotaWithResets(2), 1);
+  await check(quotaWithResets(0), 1);
+  await check(quotaWithResets(2), 2);
+});
+
+test('a one-off gap in reset details does not flash dashes when all limits are unchanged', { timeout: 6000 }, async t => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const firstExpiry = instant / 1000 + 3600;
+  const reader = readerFor(call => call === 1 ? quotaWithResets(1, firstExpiry) : call === 2 ? quotaWithResets(1) : pending);
+  const { host, views } = await fixtureHost(t, { reader, retryDelayMs: 5 });
+  await until(async () => (await views()).some(view => view.resets.expiresAt === firstExpiry), 'initial reset date');
+  const refreshing = host.refresh();
+  await until(() => reader.calls === 3, 'reset details read');
+  await delay(55);
+  finish(quotaWithResets(1, firstExpiry + 3600));
+  await refreshing;
+  await until(async () => (await views()).some(view => view.resets.expiresAt === firstExpiry + 3600), 'new reset date');
+  assert((await views()).every(view => view.resets.availableCount !== 1 || view.resets.expiresAt !== null));
+});
+
+test('a failed reset lookup cannot hide a changed quota, mark it stale or create a quota incident', { timeout: 6000 }, async t => {
+  let fail;
+  const pending = new Promise((resolve, reject) => { fail = reject; });
+  const changed = quotaWithResets(1);
+  changed.rateLimits = { ...quota.rateLimits, primary: { ...quota.rateLimits.primary, usedPercent: 70 } };
+  const reader = readerFor(call => call === 1 ? quotaWithResets(1, instant / 1000 + 3600) : call === 3 ? pending : changed);
+  const { host, views, statePath } = await fixtureHost(t, { reader, retryDelayMs: 5 });
+  await until(async () => (await views()).some(view => view.resets.expiresAt), 'initial reset date');
+  const refreshing = host.refresh();
+  await until(() => reader.calls === 3, 'reset details read');
+  await until(async () => (await views()).some(view => view.rows[0].value === '30%'), 'changed quota before retry completes');
+  fail(new Error('Codex quota request timeout'));
+  const result = await refreshing;
+  assert.equal(result.windows[0].remaining, 30);
+  assert.equal(result.bankedResets.expiresAt, null);
+  assert(!result.stale && !result.refreshIssue);
+  await host.refresh();
+  assert.equal(reader.calls, 4);
+  assert((await views()).every(view => !view.stale && !view.refreshIssue));
+  assert.deepEqual(JSON.parse(await readFile(join(dirname(statePath), 'quota-failures.json'), 'utf8')), []);
+});
+
+test('incomplete reset follow-ups preserve the usable quota and do not interfere with ordinary outage retries', { timeout: 6000 }, async t => {
+  const partial = { ...quotaWithResets(2, instant / 1000 + 3600), rateLimits: { ...quota.rateLimits, secondary: null } };
+  const replies = [quota, quotaWithResets(1), quota, quotaWithResets(2), partial, null, quotaWithResets(2)];
+  const reader = readerFor(() => replies.shift());
+  const { host, views, statePath } = await fixtureHost(t, { reader, retryDelayMs: 5 });
+  await until(async () => (await views()).some(view => view.rows[0].value === '38%'), 'initial quota');
+  const noCount = await host.refresh();
+  assert.equal(noCount.bankedResets.availableCount, 1);
+  const noWeek = await host.refresh();
+  assert.equal(noWeek.bankedResets.availableCount, 2);
+  assert.equal(noWeek.windows[1].remaining, 25);
+  const recovered = await host.refresh();
+  assert(!recovered.stale && !recovered.refreshIssue);
+  assert.equal(reader.calls, 7);
+  const history = JSON.parse(await readFile(join(dirname(statePath), 'quota-failures.json'), 'utf8'));
+  assert.deepEqual(history.map(entry => entry.reasons), [['empty-reply']]);
+  assert(history[0].recoveredAt && !history[0].markedStale);
+});
+
+test('pause and shutdown prevent a scheduled reset lookup from reading in the background', { timeout: 6000 }, async t => {
+  const reader = readerFor(() => quotaWithResets(1));
+  const { host, views, send } = await fixtureHost(t, { reader, retryDelayMs: 300 });
+  await until(async () => (await views()).some(view => view.resets.availableCount === 1), 'reset count');
+  const refreshing = host.refresh();
+  await send('pause');
+  await until(() => host.paused, 'pause');
+  await refreshing;
+  assert.equal(reader.calls, 1);
+  await send('resume');
+  await until(() => reader.calls === 2, 'resume read');
+  const resumed = host.refresh();
+  await host.stop();
+  await resumed;
+  assert.equal(reader.calls, 2);
 });
 
 test('one failed read retries before showing stale and an identical successful reply refreshes the view', { timeout: 6000 }, async t => {

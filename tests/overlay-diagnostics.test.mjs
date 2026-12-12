@@ -136,6 +136,189 @@ test('diagnostics CLI keeps rejecting a panel that can activate itself', async t
 const instant = 1792866000000;
 const fresh = { updatedAt: instant, now: instant };
 
+function headerState(placement = 'menu', activeHeaderMode = 'full', scale = 1) {
+  const start = (placement === 'menu' ? 374 : 197) * scale;
+  const client = { x: -2100, y: -340, width: 990 * scale, height: 800 * scale };
+  return {
+    ...healthyState(), client, dpi: 96 * scale, showResets: true, showCredits: true,
+    sidebar: {
+      pinned: true, placement, headerMode: 'auto', activeHeaderMode,
+      geometry: { row: placement, start, end: start + (activeHeaderMode === 'full' ? 400 : 170) * scale },
+    },
+    panel: {
+      x: client.x + start, y: client.y + (placement === 'menu' ? 3 : 44) * scale,
+      width: (activeHeaderMode === 'full' ? 374 : 156) * scale, height: 30 * scale,
+    },
+    clickToToggle: false, clickForDetails: true,
+  };
+}
+
+function horizontalState(placement = 'menu', activeHeaderMode = 'full', scale = 1) {
+  const state = headerState(placement, activeHeaderMode, scale);
+  state.clickToToggle = true;
+  state.clickForDetails = false;
+  Object.assign(state.sidebar, { orientation: 'horizontal', pinned: placement !== 'free', headerMode: 'full' });
+  if (activeHeaderMode === 'ultra') state.panel.width = 54 * scale;
+  if (placement === 'free') {
+    state.sidebar.geometry = null;
+    state.panel.y = state.client.y + 420 * scale;
+  } else {
+    state.sidebar.geometry.end = state.sidebar.geometry.start + state.panel.width;
+  }
+  return state;
+}
+
+test('horizontal panels support pinned and free placement, all three sizes and automatic downsizing', () => {
+  for (const placement of ['menu', 'chat', 'free']) {
+    for (const [mode, preferences] of [['full', ['full']], ['compact', ['full', 'compact']], ['ultra', ['full', 'compact', 'ultra']]]) {
+      for (const scale of [1, 1.25, 1.5, 2]) {
+        const state = horizontalState(placement, mode, scale);
+        for (const preference of preferences) {
+          state.sidebar.headerMode = preference;
+          const result = verifyOverlayState(state, fresh);
+          assert.equal(result.orientation, 'horizontal');
+          assert.equal(result.placement, placement);
+          assert.equal(result.headerMode, preference);
+          assert.equal(result.activeHeaderMode, mode);
+        }
+      }
+    }
+  }
+});
+
+test('compact and ultra widths track the actual number of quotas even with credits and resets enabled', () => {
+  for (const [shortLayout, compact, ultra] of [[0, 156, 54], [1, 84, 46], [2, 156, 54]]) {
+    for (const [mode, width] of [['compact', compact], ['ultra', ultra]]) {
+      const state = horizontalState('free', mode, 1.5);
+      state.shortLayout = shortLayout;
+      state.panel.width = width * 1.5;
+      assert.equal(verifyOverlayState(state, fresh).result, 'PASS');
+      state.panel.width++;
+      assert.throws(() => verifyOverlayState(state, fresh), /scaled width/i);
+    }
+  }
+});
+
+test('a vertical panel is free and retains the vertical height and left-click cycle', () => {
+  const state = { ...healthyState(), clickForDetails: false,
+    sidebar: { orientation: 'vertical', placement: 'free', pinned: false, headerMode: 'full', activeHeaderMode: null } };
+  state.panel.x += 400;
+  assert.equal(verifyOverlayState(state, fresh).orientation, 'vertical');
+  state.panel.height = 30;
+  assert.throws(() => verifyOverlayState(state, fresh), /scaled height/i);
+});
+
+test('hidden horizontal panels may be waiting for space with no current geometry', () => {
+  const state = horizontalState('chat');
+  state.visible = false;
+  state.sidebar.activeHeaderMode = null;
+  state.sidebar.geometry = null;
+  assert.equal(verifyOverlayState(state, fresh).visible, false);
+});
+
+for (const [description, change, error] of [
+  ['invalid orientation', s => { s.sidebar.orientation = 'diagonal'; }, /orientation/i],
+  ['vertical pinning', s => { s.sidebar.orientation = 'vertical'; }, /vertical placement/i],
+  ['missing placement', s => { delete s.sidebar.placement; }, /placement/i],
+  ['legacy click action', s => { s.clickForDetails = true; }, /details/i],
+  ['disabled left-click cycle', s => { s.clickToToggle = false; }, /toggle/i],
+  ['obsolete auto preference', s => { s.sidebar.headerMode = 'auto'; }, /saved horizontal mode/i],
+  ['obsolete partial mode', s => { s.sidebar.activeHeaderMode = 'partial'; }, /active mode/i],
+  ['automatic upsizing', s => { s.sidebar.headerMode = 'compact'; }, /larger/i],
+  ['missing slot', s => { s.sidebar.geometry = null; }, /chosen row/i],
+  ['slot overflow', s => { s.sidebar.geometry.end--; }, /measured slot/i],
+]) {
+  test(`orientation-aware diagnostics rejects ${description}`, () => {
+    const state = horizontalState();
+    change(state);
+    assert.throws(() => verifyOverlayState(state, fresh), error);
+  });
+}
+
+test('a free horizontal panel must still stay inside the client and match the scaled height', () => {
+  const state = horizontalState('free', 'compact');
+  state.panel.x = state.client.x - 1;
+  assert.throws(() => verifyOverlayState(state, fresh), /client bounds/i);
+  state.panel.x = state.client.x + 5;
+  state.panel.height++;
+  assert.throws(() => verifyOverlayState(state, fresh), /scaled height/i);
+});
+
+test('legacy diagnostics checks both header rows and both effective modes at the target DPI', () => {
+  for (const placement of ['menu', 'chat']) {
+    for (const mode of ['full', 'partial']) {
+      for (const scale of [1, 1.25, 1.5, 2]) {
+        const state = headerState(placement, mode, scale);
+        for (const preference of ['auto', mode]) {
+          state.sidebar.headerMode = preference;
+          const result = verifyOverlayState(state, fresh);
+          assert.equal(result.placement, placement);
+          assert.equal(result.headerMode, preference);
+          assert.equal(result.activeHeaderMode, mode);
+        }
+      }
+    }
+  }
+});
+
+test('header widths reflect optional blocks, weekly only and the unlimited short window', () => {
+  for (const [shortLayout, full, partial] of [[0, 224, 156], [1, 116, 84], [2, 178, 156]]) {
+    for (const [showResets, showCredits, extra] of [[false, false, 0], [true, false, 86], [false, true, 64], [true, true, 150]]) {
+      for (const [mode, width] of [['full', full + extra], ['partial', partial]]) {
+        const state = { ...headerState('chat', mode, 1.25), shortLayout, showResets, showCredits };
+        state.sidebar.headerMode = mode;
+        state.panel.width = width * 1.25;
+        state.sidebar.geometry.end = state.sidebar.geometry.start + state.panel.width;
+        assert.equal(verifyOverlayState(state, fresh).result, 'PASS');
+        state.panel.width--;
+        assert.throws(() => verifyOverlayState(state, fresh), /scaled width/i);
+      }
+    }
+  }
+});
+
+test('a hidden header can wait for a new measurement without an active mode', () => {
+  const state = headerState('chat');
+  state.visible = false;
+  state.sidebar.activeHeaderMode = null;
+  state.sidebar.geometry = null;
+  state.panel = { x: 0, y: 0, width: 0, height: 0 };
+  assert.equal(verifyOverlayState(state, fresh).visible, false);
+});
+
+test('legacy and current floating panels retain the free layout and click behavior', () => {
+  for (const sidebar of [{ pinned: false }, { placement: 'free', pinned: false, headerMode: 'full', activeHeaderMode: null }]) {
+    const state = { ...healthyState(), sidebar, clickForDetails: false };
+    state.panel.x += 400;
+    assert.equal(verifyOverlayState(state, fresh).result, 'PASS');
+    state.panel.height = 30;
+    assert.throws(() => verifyOverlayState(state, fresh), /scaled height/i);
+  }
+});
+
+for (const [description, change, error] of [
+  ['unknown placement', s => { s.sidebar.placement = 'other'; }, /placement/i],
+  ['unpinning while in a header', s => { s.sidebar.pinned = false; }, /pinning/i],
+  ['disabled details', s => { s.clickForDetails = false; }, /details/i],
+  ['floating click behavior', s => { s.clickToToggle = true; }, /toggle/i],
+  ['invalid preference', s => { s.sidebar.headerMode = 'ultra'; }, /saved header mode/i],
+  ['missing active mode', s => { s.sidebar.activeHeaderMode = null; }, /active mode/i],
+  ['ignoring a fixed mode', s => { s.sidebar.headerMode = 'partial'; }, /preference/i],
+  ['unexpected height', s => { s.panel.height++; }, /scaled height/i],
+  ['missing measurement', s => { s.sidebar.geometry = null; }, /chosen row/i],
+  ['wrong row', s => { s.sidebar.geometry.row = 'chat'; }, /chosen row/i],
+  ['invalid slot', s => { s.sidebar.geometry.end = Infinity; }, /slot bounds/i],
+  ['left overflow', s => { s.panel.x--; }, /measured slot/i],
+  ['right overflow', s => { s.sidebar.geometry.end = s.sidebar.geometry.start + 373; }, /measured slot/i],
+  ['overlapping conversation text', s => { s.panel.y += 240; }, /header row/i],
+]) {
+  test(`header diagnostics rejects ${description}`, () => {
+    const state = headerState();
+    change(state);
+    assert.throws(() => verifyOverlayState(state, fresh), error);
+  });
+}
+
 test('diagnostics accepts the ten-second freshness boundary and rejects one millisecond beyond it', () => {
   assert.equal(verifyOverlayState(healthyState(), { ...fresh, updatedAt: instant - 10000 }).result, 'PASS');
   assert.throws(() => verifyOverlayState(healthyState(), { ...fresh, updatedAt: instant - 10001 }), /state.*stale/i);

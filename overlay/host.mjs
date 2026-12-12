@@ -5,8 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { RateLimitReader, RateLimitReadError } from '../plugins/chatgpt-limit-panel/server/reader.mjs';
-import { normalizeQuota } from '../plugins/chatgpt-limit-panel/server/limits.mjs';
+import { normalizeQuota, STALE_AFTER_MS } from '../plugins/chatgpt-limit-panel/server/limits.mjs';
 import { overlayView } from './model.mjs';
 import {createUpdateChecker,CURRENT_VERSION} from '../plugins/chatgpt-limit-panel/server/updates.mjs';
 import {launchPanelUpdate,managedUpdateRoot,takeUpdateOutcome} from './updater.mjs';
@@ -141,6 +142,8 @@ export function createOverlayHost({
   let installingUpdate=false, offeredUpdate=null;
   let lastRendered;
   let snapshot = normalizeQuota(null, now());
+  let checkedResetCount = null;
+  let holdResetViewUntil = 0;
   const retryWait = new AbortController();
   let result = { code: 0, reason: 'stopped' };
   let resolveDone;
@@ -176,7 +179,9 @@ export function createOverlayHost({
 
   function render() {
     if (stopping || !child || child.stdin.destroyed || child.stdin.writableNeedDrain) return;
-    const serialized = JSON.stringify(overlayView(snapshot, { now: now(), timeZone }));
+    const at = now();
+    if (at < holdResetViewUntil) return;
+    const serialized = JSON.stringify(overlayView(snapshot, { now: at, timeZone }));
     if (serialized === lastRendered) return;
     try {
       child.stdin.write(serialized + '\n', error => {
@@ -228,6 +233,16 @@ export function createOverlayHost({
     return !stopping && ready && !paused && (appPresent || taskbarEnabled || liveTrayEnabled);
   }
 
+  async function waitForRetry() {
+    try {
+      await delay(retryDelayMs, undefined, { signal: retryWait.signal });
+      return canRefresh();
+    } catch (error) {
+      if (error.name !== 'AbortError') throw error;
+      return false;
+    }
+  }
+
   async function readSnapshot(previous) {
     let validationStartedAt;
     try {
@@ -275,19 +290,36 @@ export function createOverlayHost({
       if (retry) {
         // A brief outage gets one extra attempt. Once stale, the regular poll
         // handles recovery without doubling requests throughout an outage.
-        try {
-          await delay(retryDelayMs, undefined, { signal: retryWait.signal });
-        } catch (error) {
-          if (error.name !== 'AbortError') throw error;
-          return;
-        }
-        if (!canRefresh()) return;
+        if (!await waitForRetry()) return;
         ({ next, failure } = await readSnapshot(previous));
         if (!canRefresh()) return;
         recordRefresh(failure, next.stale);
       }
+      const { availableCount, expiresAt } = next.bankedResets;
+      if (!failure && availableCount > 0 && expiresAt === null && checkedResetCount !== availableCount) {
+        // Avoid flashing dashes for a single missing date. Never delay new quota values
+        // or copy an earlier expiry into a fresh snapshot.
+        if (!previous.stale && previous.planType === next.planType &&
+            previous.bankedResets.availableCount === availableCount && previous.bankedResets.expiresAt !== null &&
+            isDeepStrictEqual(previous.windows, next.windows) && isDeepStrictEqual(previous.credits, next.credits)) {
+          holdResetViewUntil = Math.min(previous.collectedAt + STALE_AFTER_MS, previous.bankedResets.expiresAt * 1000);
+        }
+        snapshot = next;
+        render();
+        if (!await waitForRetry()) return;
+        const extra = await readSnapshot(next);
+        if (!canRefresh()) return;
+        checkedResetCount = availableCount;
+        // Optional metadata failures are not quota outages.
+        if (!extra.failure && extra.next.bankedResets.availableCount !== null &&
+            !extra.next.windows.some((window, i) => window.availability === 'unknown' && next.windows[i].availability !== 'unknown')) {
+          next = extra.next;
+        }
+      }
+      if (!failure && (next.bankedResets.expiresAt !== null || next.bankedResets.availableCount === 0)) checkedResetCount = null;
       snapshot = next;
     }).then(() => {
+      holdResetViewUntil = 0;
       if (!stopping) render();
       return snapshot;
     }).finally(() => {

@@ -5,7 +5,7 @@
 
 <img src="plugins/chatgpt-limit-panel/assets/chatgpt-limit-panel.png" width="88" height="88" alt="ChatGPT Limit Panel">
 
-A **Codex / Work** limit panel for desktop ChatGPT on Windows. Shows remaining 5-hour and weekly quotas, reset times, available resets with expiration dates, and the Codex credit balance. Three panel sizes, light and dark themes, plus taskbar and tray indicators.
+A **Codex / Work** limit panel for desktop ChatGPT on Windows. Shows remaining 5-hour and weekly quotas, reset times, available resets with expiration dates, and the Codex credit balance. Pin the panel at the top of the window or move it freely inside ChatGPT.
 
 **[Download for Windows x64](https://github.com/MrBogomoll/chatgpt-limit-panel/releases/latest)** · [Update](UPGRADING.md) · [Uninstall](UNINSTALL.md) · [All releases](https://github.com/MrBogomoll/chatgpt-limit-panel/releases)
 
@@ -18,15 +18,28 @@ Already installed? **Right-click the panel → Check for a new version → Updat
 - **Codex / Work limits:** remaining 5-hour and weekly quotas with reset dates and times, refreshed about every 30 seconds. Instant shows the same counters. If the 5-hour limit is absent, as it can be on Pro, the panel hides it and uses the weekly limit for the outline. **Panel content → Quota blocks** can keep both blocks (with ∞) or show only the weekly quota.
 - **Available resets:** a count and nearest expiration on the panel, plus a submenu listing every expiration date and time. The block turns orange at 10 days or less and red at 3 days or less. Viewing does not redeem a reset.
 - **Codex credits:** a separate balance between resets and quotas. Reset and credit blocks can be toggled independently. The current data source does not provide the API billing balance.
-- **Three sizes:** full, compact and ultracompact. Left-click cycles views; right-click opens settings. The panel automatically shrinks when space is limited.
 - **Bars and outline:** choose the indicator combination and which quota drives the outline. Orange means ≤30% remaining; red means ≤10%. Ultracompact keeps a bar for each shown quota and dims stale data.
-- **Placement:** pin to the sidebar or drag freely inside ChatGPT. Positions persist and can be reset from the menu.
 - **Taskbar and tray:** a draggable indicator can show quota percentages or Codex credits. The live tray icon is enabled separately.
 - **Appearance:** dark, light and automatic themes, Russian and English, and independent panel background opacity and taskbar indicator transparency. Preferences persist.
 
+## Placement and panel view
+
+On first launch with no saved settings, the panel appears horizontally on ChatGPT’s top bar. To move it, right-click the panel or its tray icon and open **Placement**.
+
+- Choose **Vertical** to drag the panel anywhere inside ChatGPT.
+- Choose **Horizontal** and select **On the top bar**, **After the chat title**, or **Free placement**. The last option lets you drag the panel. Right-click the horizontal panel and choose **Details** to see quotas, resets, and credits.
+
+On the top bar, drag the panel left or right between the menu and the window controls. It remembers your chosen position.
+
+Choose **Placement → Reset position** to move the panel back to the start of that space, just after the menu. This also works from vertical mode and keeps the size you chose for horizontal mode.
+
+In either orientation, left-click to cycle through **Full**, **Compact**, and **Ultracompact** views. The panel skips sizes that don't fit. To pick a size directly, right-click and choose **Placement → Panel view**.
+
+When space is tight, the panel shrinks within the same row. It returns to your chosen size when the window expands. If the panel disappears, widen the window or right-click the tray icon and change **Placement**.
+
 ## Preview
 
-Resets and credits can be toggled independently through **Right-click → Panel content**. Each example below is a separate image with demonstration data.
+The examples show the vertical panel with sample data. Toggle resets and credits independently through **Right-click → Panel content**.
 
 ### Full view
 
@@ -44,15 +57,15 @@ Resets and credits can be toggled independently through **Right-click → Panel 
 
 ### Ultracompact view
 
-Both quota bars are always visible; optional blocks show only the reset count and credit balance.
+Each visible quota has a bar. Optional blocks show only the reset count and credit balance.
 
 | Limits only | With resets | With credits | Both blocks |
 | :---: | :---: | :---: | :---: |
 | <img src="images/panels/limits-ultra-both-dark.png" width="64" alt="Limits only, ultra, both, dark"> | <img src="images/panels/resets-ultra-both-dark.png" width="64" alt="With resets, ultra, both, dark"> | <img src="images/panels/credits-ultra-both-light.png" width="64" alt="With credits, ultra, both, light"> | <img src="images/panels/both-ultra-both-light.png" width="64" alt="Both blocks, ultra, both, light"> |
 
-### Beside the chat
+### Free placement beside the chat
 
-<img src="images/sidebar-dark.png" width="360" alt="Dark sidebar placement"> <img src="images/sidebar-light.png" width="360" alt="Light sidebar placement">
+<img src="images/sidebar-dark.png" width="360" alt="Free placement in dark mode"> <img src="images/sidebar-light.png" width="360" alt="Free placement in light mode">
 
 ### On the Windows taskbar
 

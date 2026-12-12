@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
-const version = '1.9.1';
+const version = '2.0.0';
 const displayVersion=version.replace("-b.","_b.");
 const archiveName = `chatgpt-limit-panel-${displayVersion}-windows-x64.zip`;
 const pluginFiles = [
@@ -103,7 +103,7 @@ export function packagePlugin(options = {}) {
     encoding: 'utf8', windowsHide: true, timeout: 120000,
   });
   if (archive.error || archive.status !== 0) {
-    throw new Error(`Could not create beta ZIP: ${archive.error?.message || archive.stderr.trim() || `exit ${archive.status}`}`);
+    throw new Error(`Could not create release ZIP: ${archive.error?.message || archive.stderr.trim() || `exit ${archive.status}`}`);
   }
   const sha256 = createHash('sha256').update(readFileSync(archivePath)).digest('hex');
   writeFileSync(sha256Path, `${sha256}  ${archiveName}\n`, { flag: 'wx' });

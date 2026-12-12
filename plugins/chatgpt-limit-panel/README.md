@@ -1,4 +1,4 @@
-# ChatGPT Limit Panel 1.9.1
+# ChatGPT Limit Panel 2.0.0
 
 ## Русский
 
@@ -12,7 +12,13 @@
 
 ### Управление панелью
 
-- Левый клик меняет размер; правый открывает меню.
+При первом запуске без сохранённых настроек панель лимитов закрепляется горизонтально на верхней панели ChatGPT.
+
+- Нажми правой кнопкой на панель или её значок в трее и открой **Расположение**. Выбери **Вертикальное**, чтобы свободно перетаскивать панель внутри ChatGPT.
+- Для варианта **Горизонтальное** выбери **На верхней панели**, **После названия чата** или **Свободное расположение** для перетаскивания. Подробности открываются через **ПКМ по горизонтальной панели → Подробности**.
+- На верхней панели индикатор можно перетаскивать по горизонтали между меню и кнопками окна. Он запоминает выбранное место.
+- **Расположение → Расположение по умолчанию** возвращает индикатор к началу этого участка сразу за меню, в том числе из вертикального режима. Выбранный размер горизонтальной панели сохраняется.
+- В обеих ориентациях щелчок левой кнопкой по панели переключает виды по кругу — **Полный**, **Компактный**, **Ультракомпактный**. Панель пропускает размеры, которые не помещаются. Выбрать размер можно через **ПКМ → Расположение → Вид панели**. Если места мало, панель уменьшается в той же строке и возвращается к выбранному размеру при расширении окна.
 - **Содержимое панели** — показ сбросов и кредитов, выбор видимых лимитов. Если пятичасового ограничения нет, панель по умолчанию скрывает его и переносит контур на недельный. **«Доступные сбросы»** показывает известные сроки истечения, не расходуя сбросы.
 - **Расположение → Панель задач → Показывать индикатор** включает индикатор Windows; **«Что показывать»** выбирает проценты или кредиты. **Расположение → Живая иконка в трее** включается отдельно. Любой из этих индикаторов позволяет обновлять лимиты с закрытым окном ChatGPT.
 - Кредиты на панели — баланс Codex. Баланс API не отображается.
@@ -37,7 +43,13 @@ Start a new chat, type **@**, choose **ChatGPT Limit Panel** under **Plugins**, 
 
 ### Panel controls
 
-- Left-click to cycle through sizes; right-click for settings.
+On first launch with no saved settings, the panel appears horizontally on ChatGPT’s top bar.
+
+- Right-click the panel or its tray icon and open **Placement**. Choose **Vertical** to drag the panel anywhere inside ChatGPT.
+- Choose **Horizontal** and select **On the top bar**, **After the chat title**, or **Free placement**. The last option lets you drag the panel. Right-click the horizontal panel and select **Details** for quotas, resets, and credits.
+- On the top bar, drag the panel left or right between the menu and the window controls. It remembers your chosen position.
+- Choose **Placement → Reset position** to move the panel back to the start of that space, just after the menu. This also works from vertical mode and keeps the size you chose for horizontal mode.
+- In either orientation, left-click to cycle through **Full**, **Compact**, and **Ultracompact** views, skipping sizes that don't fit. To pick a size directly, right-click and choose **Placement → Panel view**. When space is tight, the panel shrinks within the same row and returns to your chosen size when the window expands.
 - **Panel content** controls resets, credits, and visible quotas. If there is no 5-hour limit, the panel hides it and uses the weekly limit for the outline by default. **Available resets** lists known expirations without using any resets.
 - Enable **Placement → Taskbar → Show indicator**, then use **Content** to choose percentages or credits. **Placement → Live tray icon** is independent. Either indicator lets the panel continue refreshing while the ChatGPT window is closed.
 - The panel shows Codex credits. It does not show the API billing balance.

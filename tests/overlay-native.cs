@@ -66,6 +66,10 @@ class OverlayNativeTest {
   static readonly BindingFlags PrivateInstance=BindingFlags.NonPublic|BindingFlags.Instance;
   static OverlayWindow NewWindow(string statePath) {
     var window=new OverlayWindow(statePath,new ThemeResolver(Path.Combine(Path.GetDirectoryName(statePath),"test-app-config.toml"),delegate{return false;}),null,delegate{return null;});
+    // Screens in these tests belong to isolated STATIC fixtures, not to the app.
+    window.readHeader=delegate(IntPtr target,int width,double scale,string row) {
+      return row=="menu"?new HeaderSlot(374*scale,width-146*scale,18*scale):new HeaderSlot(197*scale,width-126*scale,59*scale);
+    };
     // Keep native fixtures independent of real application events and timers.
     Invoke(window,"StopTracking");return window;
   }
@@ -137,7 +141,7 @@ class OverlayNativeTest {
     Check(separators==2&&resetAction,"tray must expose reset details alongside its themed separators");
     Check(((MenuItem)menu.Items[menu.Items.Count-1]).Tag.ToString()=="stop"&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"taskbarTrayItem").Parent).Tag)=="taskbar","stop remains direct while placement contains taskbar controls");
     Check(menu.Items.Count==8&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"trayShowResetsItem").Parent).Tag)=="panelContent"&&Object.ReferenceEquals(Field<MenuItem>(window,"trayShowResetsItem").Parent,Field<MenuItem>(window,"trayShowCreditsItem").Parent),"tray groups supplementary content without duplicating toggles");
-    Check(panelMenu.Items.Count==12&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"showResetsItem").Parent).Tag)=="panelContent"&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"fullProgressItem").Parent).Parent is MenuItem?((MenuItem)((MenuItem)Field<MenuItem>(window,"fullProgressItem").Parent).Parent).Tag:null)=="appearance","main menu groups content and appearance while preserving direct actions");
+    Check(panelMenu.Items.Count==13&&panelMenu.Items[0]==Field<MenuItem>(window,"detailsItem")&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"showResetsItem").Parent).Tag)=="panelContent"&&Convert.ToString(((MenuItem)Field<MenuItem>(window,"fullProgressItem").Parent).Parent is MenuItem?((MenuItem)((MenuItem)Field<MenuItem>(window,"fullProgressItem").Parent).Parent).Tag:null)=="appearance","main menu groups content and appearance while preserving direct actions");
     Invoke(window,"SelectTheme","light");
     Check(ColorOf(menu.Background)==ParseColor(ThemePalette.Light.MenuSurface),"tray must follow light theme");
     Invoke(window,"SelectLanguage","en");
@@ -204,8 +208,10 @@ class OverlayNativeTest {
     Check(Layout.PlaceFloating(0,0,500,70,1,"full",null,null).Mode=="ultra","tiny clients must use ultra when compact does not fit");
     Check(!Layout.PlaceFloating(0,0,40,70,1,"ultra",null,null).Visible,"do not display outside an undersized client");
     Check(Field<bool>(window,"sidebarPinned"),"existing installations must remain pinned by default");
-    Known(window);Invoke(window,"SetupTrayMenu");MenuClick(Field<MenuItem>(window,"traySidebarPinItem"));
-    Check(!Field<bool>(window,"sidebarPinned")&&!Field<MenuItem>(window,"sidebarPinItem").IsChecked,"tray must unpin even when the rail panel is unavailable");
+    Known(window);Invoke(window,"SetupTrayMenu");
+    var freeItems=Field<List<MenuItem>>(window,"placementChoices").Where(m=>(string)m.Tag=="placement_free").ToArray();
+    MenuClick(freeItems.Last());
+    Check(!Field<bool>(window,"sidebarPinned")&&freeItems.Length==2&&freeItems.All(i=>i.IsChecked),"tray must allow free placement even if the header is unavailable");
     // A synthetic frame keeps this preference/drag test isolated from external windows.
     var type=typeof(OverlayWindow).GetNestedType("TargetFrame",BindingFlags.NonPublic);var frame=Activator.CreateInstance(type,true);
     Action<string,object> put=delegate(string key,object value){type.GetField(key,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(frame,value);};
@@ -216,13 +222,14 @@ class OverlayNativeTest {
     var moved=Layout.PlaceFloating(-1200,120,1500,1200,1.5,"compact",Field<double?>(window,"floatingX"),Field<double?>(window,"floatingY"),false,false,Field<int>(window,"staleRowCount"));
     Check(Math.Abs(moved.X+500)<.01&&Math.Abs(moved.Y-900)<.01,"two-axis drag must retain the pointer offset in physical pixels");
     // Persist through the same pin toggle, without touching the rail coordinate.
-    Invoke(window,"SetSidebarPinned",true);Invoke(window,"SetSidebarPinned",false);
+    Invoke(window,"SelectHeaderPlacement","menu");Invoke(window,"SelectHeaderPlacement","free");
     double? x=Field<double?>(window,"floatingX"),y=Field<double?>(window,"floatingY");
     window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
     Check(!Field<bool>(window,"sidebarPinned")&&Field<double?>(window,"floatingX")==x&&Field<double?>(window,"floatingY")==y,"floating setting and coordinates must survive restart");
-    Invoke(window,"ResetSidebarPosition");Check(Field<double?>(window,"floatingX")==null&&Field<double?>(window,"floatingY")==null,"reset must clear active floating coordinates");
-    Invoke(window,"SetSidebarPinned",true);window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
-    Check(Field<bool>(window,"sidebarPinned"),"repinning must persist");Known(window);
+    MenuClick(Field<List<MenuItem>>(window,"resetPositionItems").First());
+    Check(Field<double?>(window,"floatingX")==null&&Field<double?>(window,"floatingY")==null,"reset must clear active floating coordinates");
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<bool>(window,"sidebarPinned")&&Field<string>(window,"orientation")=="horizontal"&&Field<string>(window,"headerPlacement")=="menu","reset from free placement must persist on the top bar");Known(window);
     Console.WriteLine("PASS native floating-panel: pin toggle, two-axis drag, client/DPI bounds, fallback and persisted independent coordinates");
   }
   static void LayoutTest(OverlayWindow window) {
@@ -379,6 +386,7 @@ class OverlayNativeTest {
     Field<Border>(window,"panel").RaiseEvent(click);AssertUnshown(window);
   }
   static void ToggleTest(ref OverlayWindow window,string directory) {
+    Invoke(window,"SelectOrientation","vertical");
     Method("ToggleMode");Known(window);AssertCompactPresentation(window);
     ClickPanel(window);Check(Field<string>(window,"presentationMode")=="ultra" && SavedCompact(directory),"first click from compact must select and persist ultra");
     ClickPanel(window);Check(!Field<bool>(window,"preferCompact") && !SavedCompact(directory),"next panel click must prefer full mode and persist false");AssertFullPresentation(window);
@@ -570,12 +578,21 @@ class OverlayNativeTest {
       target=CreateWindowEx(0x08000080,"STATIC","Quota target fixture",0x90000000u,-32000,-32000,1100,1000,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
       cover=CreateWindowEx(0x08000080,"STATIC","Quota cover fixture",0x90000000u,-32000,-32000,1100,1000,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
       Check(target!=IntPtr.Zero&&cover!=IntPtr.Zero,"own application fixtures must exist");
-      matcher.SetValue(window,new Func<IntPtr,bool>(delegate(IntPtr candidate){return candidate==target&&Native.IsWindowVisible(candidate);}));
-      typeof(OverlayWindow).GetField("target",PrivateInstance).SetValue(window,target);
       typeof(OverlayWindow).GetField("started",PrivateInstance).SetValue(window,true);
       Known(window);var handle=new WindowInteropHelper(window).EnsureHandle();
       long now=(long)(System.Diagnostics.Stopwatch.GetTimestamp()*1000.0/System.Diagnostics.Stopwatch.Frequency);
       Field<AppStartupGate>(window,"appStartup").Ready(target,true,now-4000);
+      // The app also owns a topmost, click-through tool window with the same title.
+      // Starting in the background must find the real window below it.
+      var helper=CreateWindowEx(0x080000a8,"STATIC","Quota target fixture",0x90000000u,-32000,-32000,1100,1000,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+      try {
+        Check(helper!=IntPtr.Zero&&IsAbove(helper,target),"transparent helper must be enumerated first");
+        matcher.SetValue(window,new Func<IntPtr,bool>(candidate=>candidate==target||candidate==helper));
+        typeof(OverlayWindow).GetField("target",PrivateInstance).SetValue(window,IntPtr.Zero);
+        Invoke(window,"UpdatePlacement");
+        Check(Field<IntPtr>(window,"target")==target,"background startup must ignore the transparent tool window");
+      }finally{if(helper!=IntPtr.Zero)DestroyWindow(helper);}
+      matcher.SetValue(window,new Func<IntPtr,bool>(delegate(IntPtr candidate){return candidate==target&&Native.IsWindowVisible(candidate);}));
       Native.SetWindowPos(target,IntPtr.Zero,-32000,-32000,1100,1000,0x10|0x40);
       Native.SetWindowPos(cover,IntPtr.Zero,-32000,-32000,1100,1000,0x10|0x40);
       Check(Native.GetForegroundWindow()!=target,"target fixture must remain inactive");
@@ -585,7 +602,11 @@ class OverlayNativeTest {
         Check(IsAbove(handle,target)&&IsAbove(cover,handle),"panel must sit above its target and below the covering application");
         Check((Native.GetWindowLongPtr(handle,-20).ToInt64()&8)==0,"normal target must not create a globally topmost panel");
       }
-      Native.SetWindowPos(cover,new IntPtr(-1),-32000,-32000,1100,1000,0x10|0x40);
+      // Ensure the covering fixture really is topmost even if Windows coalesces
+      // an in-place Z-order change on the already foremost normal window.
+      DestroyWindow(cover);
+      cover=CreateWindowEx(0x08000088,"STATIC","Topmost cover fixture",0x90000000u,-32000,-32000,1100,1000,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+      Check(cover!=IntPtr.Zero&&(Native.GetWindowLongPtr(cover,-20).ToInt64()&8)!=0,"cover must be in the actual topmost band");
       Invoke(window,"UpdatePlacement");Check(IsAbove(cover,handle)&&(Native.GetWindowLongPtr(handle,-20).ToInt64()&8)==0,"unrelated topmost windows must stay above the normal panel");
       Native.SetWindowPos(target,new IntPtr(-1),-32000,-32000,1100,1000,0x10|0x40);
       Invoke(window,"UpdatePlacement");Check(IsAbove(handle,target)&&(Native.GetWindowLongPtr(handle,-20).ToInt64()&8)!=0,"a pinned target must keep its panel in the same topmost band");
@@ -612,8 +633,10 @@ class OverlayNativeTest {
       long now=(long)(System.Diagnostics.Stopwatch.GetTimestamp()*1000.0/System.Diagnostics.Stopwatch.Frequency);Field<AppStartupGate>(window,"appStartup").Ready(target,true,now-4000);
       Invoke(window,"UpdatePlacement");Native.Rect pinnedBounds;GetWindowRect(handle,out pinnedBounds);
       typeof(OverlayWindow).GetField("floatingX",PrivateInstance).SetValue(window,(double?).5);typeof(OverlayWindow).GetField("floatingY",PrivateInstance).SetValue(window,(double?).5);
-      Invoke(window,"SetSidebarPinned",false);PumpDispatcher();Native.Rect unpinnedBounds;GetWindowRect(handle,out unpinnedBounds);
-      Check(Math.Abs(pinnedBounds.Left-unpinnedBounds.Left)<=2&&Math.Abs(pinnedBounds.Top-unpinnedBounds.Top)<=2,"unpin must keep the actual rail position even when an older floating location was saved");
+      Invoke(window,"SelectOrientation","vertical");PumpDispatcher();Native.Rect unpinnedBounds;GetWindowRect(handle,out unpinnedBounds);
+      double dpi=Native.GetDpiForWindow(target)/96.0;
+      var restored=Layout.PlaceFloating(-32000,-32000,1200,1000,dpi,"compact",.5,.5);
+      Check(Math.Abs(restored.X-unpinnedBounds.Left)<=1&&Math.Abs(restored.Y-unpinnedBounds.Top)<=1,"unpin restores the saved floating coordinates");
       Invoke(window,"MoveSidebarTo",-31400.0,-31500.0);PumpDispatcher();
       Native.Rect bounds;GetWindowRect(handle,out bounds);Check(Math.Abs(bounds.Left+31400)<=1&&Math.Abs(bounds.Top+31500)<=1,"native HWND must follow two-axis drag");
       foreach(int height in new[]{1000,420,750}) {
@@ -629,15 +652,67 @@ class OverlayNativeTest {
       ShowWindow(target,7);Invoke(window,"UpdatePlacement");Check(!window.IsVisible,"floating panel must hide when ChatGPT minimizes");
       ShowWindow(target,4);Invoke(window,"UpdatePlacement");Check(window.IsVisible,"floating panel must return with ChatGPT");
       Native.SetWindowPos(target,IntPtr.Zero,-31000,-31000,1200,1200,0x10|0x4|0x40);Invoke(window,"SyncTargetFrame");
-      Invoke(window,"SetSidebarPinned",true);PumpDispatcher();GetWindowRect(handle,out bounds);
-      var targetOrigin=new Native.Point();Native.ClientToScreen(target,ref targetOrigin);Check(Math.Abs(bounds.Left-targetOrigin.X-3*Native.GetDpiForWindow(target)/96.0)<=1,"repinning must return native panel to rail");
+      Invoke(window,"SelectHeaderPlacement","menu");PumpDispatcher();GetWindowRect(handle,out bounds);
+      var targetOrigin=new Native.Point();Native.ClientToScreen(target,ref targetOrigin);Check(Math.Abs(bounds.Left-targetOrigin.X-374*Native.GetDpiForWindow(target)/96.0)<=1,"repinning must return native panel to the menu bar");
+      Invoke(window,"SetShowResets",true);Invoke(window,"SetShowCredits",true);
+      double topY=targetOrigin.Y+3*dpi;
+      Invoke(window,"MoveSidebarTo",targetOrigin.X+500*dpi,targetOrigin.Y+450.0);
+      PumpDispatcher();GetWindowRect(handle,out bounds);
+      Check(Math.Abs(bounds.Left-targetOrigin.X-500*dpi)<=1&&Math.Abs(bounds.Top-topY)<=1,"top bar drag follows only the horizontal axis");
+      Invoke(window,"MoveSidebarTo",targetOrigin.X+1600.0,targetOrigin.Y-140.0);
+      PumpDispatcher();GetWindowRect(handle,out bounds);
+      Check(Math.Abs(bounds.Right-(targetOrigin.X+1200-146*dpi))<=1&&Math.Abs(bounds.Top-topY)<=1,"drag clamps before system buttons");
+      typeof(OverlayWindow).GetField("sidebarPointer",PrivateInstance).SetValue(window,true);
+      typeof(OverlayWindow).GetField("sidebarDragged",PrivateInstance).SetValue(window,true);
+      var badge=(UIElement)((QuotaVisualHost)window.Content).Child;
+      badge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+      Check(Field<string>(window,"headerMode")=="full"&&Field<double?>(window,"topBarPosition")==1,"drag release must not cycle size");
+      Invoke(window,"SelectHeaderPlacement","chat");
+      Invoke(window,"MoveSidebarTo",targetOrigin.X+200.0,targetOrigin.Y+22.0);
+      PumpDispatcher();GetWindowRect(handle,out bounds);
+      Check(Math.Abs(bounds.Left-targetOrigin.X-197*dpi)<=1,"chat title keeps its own anchor");
+      Invoke(window,"SelectHeaderPlacement","menu");PumpDispatcher();GetWindowRect(handle,out bounds);
+      Check(Math.Abs(bounds.Right-(targetOrigin.X+1200-146*dpi))<=1,"returning to the top bar restores the saved offset");
+      MenuClick(Field<List<MenuItem>>(window,"resetPositionItems").First());
+      Check(Field<double?>(window,"topBarPosition")==null,"reset clears the horizontal offset");
+      foreach(string row in new[]{"menu","chat"}) {
+        Invoke(window,"SelectHeaderPlacement",row);
+        foreach(int width in new[]{990,700,600,480,450,375,990}) {
+          int pixels=(int)Math.Round(width*dpi);
+          Native.SetWindowPos(target,IntPtr.Zero,-31000,-31000,pixels,900,0x10|0x4|0x40);
+          Invoke(window,"SyncTargetFrame");PumpDispatcher();
+          int space=width-(row=="menu"?520:323);
+          Check(window.IsVisible==(space>=54),"hide only when no header fits in "+row+" at "+width);
+          if(!window.IsVisible)continue;
+          targetOrigin=new Native.Point();Native.ClientToScreen(target,ref targetOrigin);GetWindowRect(handle,out bounds);
+          Check(Math.Abs(bounds.Left-targetOrigin.X-(row=="menu"?374:197)*dpi)<=1&&
+            Math.Abs(bounds.Top-targetOrigin.Y-(row=="menu"?3:44)*dpi)<=1,"selected anchor survives resizing "+row+" width="+width+" scale="+dpi+" left="+(bounds.Left-targetOrigin.X)+" top="+(bounds.Top-targetOrigin.Y));
+          Check(Math.Abs(bounds.Right-bounds.Left-(space>=374?374:space>=156?156:54)*dpi)<=1&&
+            Math.Abs(bounds.Bottom-bounds.Top-30*dpi)<=1,"native header window resizes without clipping");
+        }
+      }
+      Invoke(window,"SelectHeaderPlacement","free");PumpDispatcher();
+      Invoke(window,"MoveSidebarTo",-30980.0,-30880.0);PumpDispatcher();
+      GetWindowRect(handle,out bounds);
+      Check(Math.Abs(bounds.Left+30980)<=1&&Math.Abs(bounds.Top+30880)<=1,"free horizontal drag follows both axes");
+      foreach(string row in new[]{"free","menu","chat"}) {
+        Invoke(window,"SelectHeaderPlacement",row);
+        foreach(string expected in new[]{"compact","ultra","full"}) {
+          var child=(UIElement)((QuotaVisualHost)window.Content).Child;
+          child.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+          PumpDispatcher();GetWindowRect(handle,out bounds);
+          Check(Field<string>(window,"activeHeaderMode")==expected&&Field<string>(window,"headerMode")==expected,"cycle horizontal size by left click "+row+" "+expected);
+          Check(Math.Abs(bounds.Right-bounds.Left-(expected=="full"?374:expected=="compact"?156:54)*dpi)<=1,"native width after click");
+        }
+      }
       Check(Native.GetForegroundWindow()!=handle,"restoring the fixture target must not activate the overlay");
       Console.WriteLine("PASS native floating-native: own HWND drag, resize, bottom anchor, minimize/restore, repin and focus preserved");
     }finally{window.Hide();if(target!=IntPtr.Zero)DestroyWindow(target);}
   }
   static bool FrameMatches(OverlayWindow window,IntPtr target,IntPtr overlay) {
     Native.Rect rect,bounds;var origin=new Native.Point();Native.GetClientRect(target,out rect);Native.ClientToScreen(target,ref origin);GetWindowRect(overlay,out bounds);
-    var expected=Layout.Place(origin.X,origin.Y,rect.Right-rect.Left,rect.Bottom-rect.Top,Native.GetDpiForWindow(target)/96.0,Field<string>(window,"preferredMode"),false,false,Field<int>(window,"staleRowCount"));
+    var scale=Native.GetDpiForWindow(target)/96.0;
+    var expected=window.readHeader(target,rect.Right,scale,"menu").Place(origin.X,origin.Y,rect.Right,rect.Bottom,scale,"full",224,156,54);
     return Math.Abs(bounds.Left-Math.Round(expected.X))<1&&Math.Abs(bounds.Top-Math.Round(expected.Y))<1&&Math.Abs(bounds.Right-bounds.Left-Math.Round(expected.Width))<1&&Math.Abs(bounds.Bottom-bounds.Top-Math.Round(expected.Height))<1;
   }
   static void MotionTest(OverlayWindow window,string directory) {
@@ -1146,7 +1221,7 @@ class OverlayNativeTest {
       foreach(var text in Field<TextBlock[]>(window,"values"))Check(ColorOf(text.Foreground).A==255,"text must remain opaque");
       Check(window.Opacity==1&&ColorOf(Field<Border>(window,"panel").BorderBrush).A==255,"frame and entire window must not fade");
     }
-    Invoke(window,"SetSidebarPinned",false);Invoke(window,"SelectTheme","light");
+    Invoke(window,"SelectHeaderPlacement","free");Invoke(window,"SelectTheme","light");
     Check(ColorOf(Field<Border>(window,"panel").Background).A==255,"floating light panel must keep its opaque background");
     Invoke(window,"SetBackgroundTransparency",90);Check(Field<int>(window,"sidebarBackgroundOpacity")==100,"taskbar slider must not change sidebar");
     Invoke(window,"SelectLanguage","en");Check(Field<TextBlock>(window,"sidebarOpacityLabel").Text=="Background opacity: 100%","label must follow language");
@@ -1422,6 +1497,7 @@ class OverlayNativeTest {
     Console.WriteLine("PASS native startup-delay: absent app, three-second threshold, reopening and settings entry");
   }
   static void UltraSettingsTest(ref OverlayWindow window,string directory) {
+    Invoke(window,"SelectOrientation","vertical");
     Invoke(window,"SelectMode","full");ClickPanel(window);
     Check(Field<string>(window,"presentationMode")=="compact","full must cycle to compact");ClickPanel(window);
     Check(Field<string>(window,"presentationMode")=="ultra","compact must cycle to ultra");
@@ -1559,37 +1635,6 @@ class OverlayNativeTest {
       Known(window);Invoke(window,"SavePreview");Console.WriteLine("PASS native rail-overflow: off-rail containers do not mask rail controls");
     } finally {owner.Close();}
   }
-  static void TargetIdentityTest(OverlayWindow window) {
-    // Deliberately named ChatGPT.exe, but outside the verified application
-    // package: reject it, without enumerating all processes on each frame.
-    IntPtr own=CreateWindowEx(0x08000080,"STATIC","Own target identity fixture",0x90000000u,-32000,-32000,100,100,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-    try {
-      Check(own!=IntPtr.Zero,"own offscreen identity fixture exists");
-      var method=Method("IsTarget");
-      Check(!(bool)method.Invoke(window,new object[]{own}),"same filename outside trusted package is rejected");
-      double cpu=System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds;
-      for(int i=0;i<50;i++)Check(!(bool)method.Invoke(window,new object[]{own}),"untrusted process stays rejected");
-      cpu=System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds-cpu;
-      Check(cpu<250,"50 identity checks must not enumerate process modules on the GUI thread; cpuMs="+cpu);
-      Known(window);Invoke(window,"SavePreview");
-      Console.WriteLine("PASS native target-identity: rejects untrusted ChatGPT filename with bounded GUI CPU; cpuMs="+cpu);
-    } finally {if(own!=IntPtr.Zero)DestroyWindow(own);}
-  }
-  static void SnapPreviewTest(OverlayWindow window) {
-    var screen=new Native.Rect{Left=-2560,Top=0,Right=0,Bottom=1440};
-    var bar=new Native.Rect{Left=-2560,Top=0,Right=-1,Bottom=540};
-    Check(SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"recorded Snap preview hides the independent sidebar");
-    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621608,bar,screen),"ordinary dragging with topmost Snap hint retains the sidebar");
-    Check(!SidebarSnapPreview.Matches(false,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"stationary windows never use the drag preview rule");
-    Check(!SidebarSnapPreview.Matches(true,false,"XamlExplorerHostIslandWindow",2621600,bar,screen),"a spoofed shell class is rejected");
-    Check(!SidebarSnapPreview.Matches(true,true,"OtherXamlWindow",2621600,bar,screen),"unrelated shell classes are rejected");
-    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",0,bar,screen),"unknown shell style does not authorize hiding");
-    var other=screen;other.Left=0;other.Right=2560;
-    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,other),"another monitor cannot hide this sidebar");
-    bar.Top=100;
-    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"ordinary floating shell islands do not match a top-edge Snap bar");
-    Known(window);Invoke(window,"SavePreview");Console.WriteLine("PASS native snap-preview: recorded preview, ordinary drag, trusted shell, monitor and stationary boundaries");
-  }
   static void ResizeFollowTest() {
     foreach(double scale in new[]{1.0,1.25,1.5,2.0})foreach(int direction in new[]{-1,1})foreach(bool topEdge in new[]{false,true}) {
       int originalHeight=direction>0?900:1100;var target=new IntPtr(42);
@@ -1660,6 +1705,209 @@ class OverlayNativeTest {
     Check(snapshot.Project(origin,origin,1200,1000,1200,1040,1,1,true,out verified)==null,"a displaced document cannot be accepted as a vertical resize");
     Known(window);Invoke(window,"SavePreview");Console.WriteLine("PASS native rail-resize: conservative occupied regions, target/DPI/freshness boundaries and unchanged measured map");
   }
+  static void HeaderGeometryTest(OverlayWindow window) {
+    foreach(double dpi in new[]{1.0,1.25,1.5,2.0}) {
+      Func<int,int,int,int,Rect> box=(x,y,w,h)=>new Rect(x*dpi,y*dpi,w*dpi,h*dpi);
+      var menu=HeaderSlot.Menu(box(102,6,264,24),990*dpi,dpi,0);
+      var full=menu.Place(-1920,70,(int)(990*dpi),900,dpi,"full",374,156,54);
+      Check(full.Visible&&full.Mode=="full"&&full.X==-1920+374*dpi&&full.Y==70+3*dpi&&full.Height==30*dpi,"menu position relative to the measured bar");
+      foreach(string size in new[]{"full","compact","ultra"})foreach(double fraction in new[]{0.0,.4,1.0}) {
+        int width=(int)(990*dpi);
+        var moved=menu.Place(-1920,70,width,900,dpi,size,374,156,54,fraction);
+        Check(Math.Abs(moved.X-(-1920+menu.Start+(menu.End-menu.Start-moved.Width)*fraction))<.01&&moved.Y==full.Y,"resize respects saved horizontal position");
+        Check(Math.Abs(menu.PositionForLeft(moved.X+1920,width,moved.Width).Value-fraction)<.001,"pointer offset round trips");
+        Check(menu.PositionForLeft(-100,width,moved.Width)==0&&menu.PositionForLeft(5000,width,moved.Width)==1,"drag clamps at both ends");
+      }
+      var smallMenu=HeaderSlot.Menu(box(102,6,264,24),480*dpi,dpi,0);
+      Check(!smallMenu.Place(0,0,(int)(480*dpi),800,dpi,"full",374,156,54).Visible,"never overlap caption buttons on a minimum width window");
+      var inset=HeaderSlot.Menu(box(102,6,264,24),990*dpi,dpi,650*dpi);
+      Check(inset.Place(0,0,(int)(990*dpi),800,dpi,"full",374,156,54).Mode=="compact","respect real caption buttons wider than default");
+      Check(inset.Place(0,0,(int)(990*dpi),800,dpi,"ultra",374,156,54).Mode=="ultra","ultra remains small when there is more room");
+      var live=new List<Rect>{box(344,45,154,28),box(1623,45,28,28),box(1657,45,28,28),box(1693,45,28,28)};
+      var contents=new List<Rect>(live){box(336,36,1351,46),box(351,50,120,17)};
+      var actual=HeaderSlot.Chat(box(330,36,1406,46),live,contents,dpi);
+      Check(actual.Start==510*dpi&&actual.End==1615*dpi,"toolbar containing the chat title is not a right-side action");
+      var buttons=new List<Rect>{box(8,45,28,28),box(38,45,145,28),box(366,45,28,28)};
+      var header=HeaderSlot.Chat(box(0,36,480,46),buttons,buttons,dpi);
+      var partial=header.Place(60,80,(int)(480*dpi),900,dpi,"full",374,156,54);
+      Check(partial.Visible&&partial.Mode=="compact"&&partial.Y==80+44*dpi&&partial.X+partial.Width<=60+358*dpi,"collapsed sidebar leaves space for both readings and times");
+      var split=new List<Rect>{box(254,45,156,28),box(500,45,28,28),box(932,45,28,28)};
+      var chat=HeaderSlot.Chat(box(240,36,750,46),split,split,dpi);
+      Check(chat.Place(0,0,(int)(990*dpi),900,dpi,"full",374,156,54).Mode=="ultra","fit the smallest view beside an open editor");
+      split.RemoveAt(1);
+      chat=HeaderSlot.Chat(box(240,36,750,46),split,split,dpi);
+      Check(chat.Place(0,0,(int)(990*dpi),900,dpi,"full",374,156,54).Mode=="full","restore full after editor closes");
+      Check(chat.Place(0,0,(int)(990*dpi),900,dpi,"compact",374,156,54).Mode=="compact","preferred compact stays compact on a wide window");
+      Check(HeaderSlot.Chat(box(240,36,750,46),new List<Rect>(),split,dpi)==null,"never place against a missing chat title");
+    }
+    Known(window);Console.WriteLine("PASS native header-geometry");
+  }
+  static void HeaderResizeTest(OverlayWindow window) {
+    var target=new IntPtr(42);
+    var snapshot=new HeaderGeometrySource.Sample{Target=target,Width=990,Scale=1,Row="menu",At=500,Slot=new HeaderSlot(374,844,18)};
+    for(int i=1;i<=250;i++) {
+      int width=990-i*2;
+      var slot=snapshot.Resolve(target,width,1,"menu",500+i*4);
+      var placement=slot.Place(i,-i,width,900+i,1,"full",374,156,54);
+      Check(slot.End==width-146,"keep a safe margin as system buttons move");
+      Check(placement.Visible==(width>=574),"smallest available placement threshold");
+      if(placement.Visible)Check(placement.Y==3-i&&placement.X==374+i&&placement.X+placement.Width<=i+width-146,"no motion lag or overlap");
+    }
+    Check(snapshot.Resolve(target,990,1,"menu",2501)==null,"expired measurement");
+    Check(snapshot.Resolve(target,990,1.25,"menu",550)==null,"DPI change");
+    Check(snapshot.Resolve(new IntPtr(43),990,1,"menu",550)==null,"other window");
+    Check(snapshot.Resolve(target,990,1,"chat",550)==null,"other row");
+    snapshot.Row="chat";
+    Check(snapshot.Resolve(target,1000,1,"chat",550).End==844,"chat growth cannot cross an unmeasured split editor");
+    foreach(string row in new[]{"menu","chat"}) {
+      var moving=new HeaderGeometrySource.Sample{Target=target,Width=1736,Scale=1,Row=row,At=500,Slot=new HeaderSlot(510,1590,59)};
+      for(int i=1;i<=480;i++) {
+        int width=1736-(i<240?i:480-i)*3;
+        var slot=moving.Resolve(target,width,1,row,500+16*i,true);
+        Check(slot!=null&&slot.Place(0,0,width,650,1,"full",374,156,54).Visible,"continuous horizontal drag must not blink at "+i);
+        Check(slot.End<=width-146&&slot.Start==510,"no transient overlap");
+      }
+      Check(moving.Resolve(target,1736,1,row,8300)!=null,"allow final measurement to arrive after drag");
+      Check(moving.Resolve(target,1736,1,row,8700)==null,"stalled reader expires after drag");
+      Check(moving.Resolve(target,1736,1,row,8800,true)==null,"new resize cannot revive an expired sample");
+    }
+    Known(window);Console.WriteLine("PASS native header-resize");
+  }
+  static void HeaderSettingsTest(ref OverlayWindow window,string directory) {
+    Invoke(window,"SetupTrayMenu");
+    var choices=Field<List<MenuItem>>(window,"placementChoices");
+    var modes=Field<List<MenuItem>>(window,"modeChoices");
+    Check(choices.Count==6&&modes.Count==6,"same choices from tray and panel");
+    Check(Field<string>(window,"headerPlacement")=="menu"&&Field<string>(window,"headerMode")=="full","new user defaults");
+    var directions=Field<List<MenuItem>>(window,"orientationChoices");
+    Check(directions.Count==4&&directions.Count(i=>i.IsChecked&&(string)i.Tag=="horizontal")==2,"both menus indicate horizontal");
+    Check(choices.All(i=>(string)i.Tag!="placement_menu"||(string)i.Header=="На верхней панели"),"top bar label");
+    MenuClick(choices.Last(i=>(string)i.Tag=="placement_chat"));
+    MenuClick(modes.First(i=>(string)i.Tag=="compact"));
+    Check(choices.Count(i=>i.IsChecked&&(string)i.Tag=="placement_chat")==2&&modes.Count(i=>i.IsChecked&&(string)i.Tag=="compact")==2,"menu and tray checkmarks match");
+    Invoke(window,"SelectLanguage","en");
+    Check(choices.All(i=>(string)i.Tag!="placement_chat"||(string)i.Header=="After the chat title"),"live translation");
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<string>(window,"headerPlacement")=="chat"&&Field<string>(window,"headerMode")=="compact","persist both settings");
+    MenuClick(Field<List<MenuItem>>(window,"orientationChoices").First(i=>(string)i.Tag=="vertical"));
+    Check(Field<string>(window,"orientation")=="vertical"&&Field<string>(window,"headerPlacement")=="free","vertical floats");
+    Check(Field<List<MenuItem>>(window,"placementChoices").All(i=>i.Visibility==Visibility.Collapsed),"no dead side rail toggle or horizontal anchors in vertical");
+    Check(Field<MenuItem>(window,"detailsItem").Visibility==Visibility.Collapsed,"only horizontal has details");
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<string>(window,"orientation")=="vertical","vertical persists");
+    Invoke(window,"SelectOrientation","horizontal");
+    Check(Field<string>(window,"headerPlacement")=="chat"&&Field<MenuItem>(window,"detailsItem").Visibility==Visibility.Visible,"restore chat anchor and details");
+    Invoke(window,"SelectHeaderPlacement","free");
+    Check(Field<string>(window,"orientation")=="horizontal","free horizontal stays horizontal");
+    Invoke(window,"SelectHeaderPlacement","menu");
+    Check(Field<string>(window,"headerMode")=="compact","row selection does not change mode");
+    window.Close();File.WriteAllText(Path.Combine(directory,"settings.json"),"{\"sidebarPinned\":false,\"floatingX\":0.2,\"floatingY\":0.7}");
+    window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<string>(window,"headerPlacement")=="free"&&Field<double?>(window,"floatingX")==.2&&Field<double?>(window,"floatingY")==.7,"preserve saved floating placement on migration");
+    Check(Field<string>(window,"orientation")=="vertical","pre-orientation free view stays vertical");
+    window.Close();File.WriteAllText(Path.Combine(directory,"settings.json"),"{\"headerPlacement\":\"chat\",\"headerMode\":\"partial\"}");
+    window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<string>(window,"orientation")=="horizontal"&&Field<string>(window,"headerPlacement")=="chat"&&Field<string>(window,"headerMode")=="compact","beta 1 migration");
+    Invoke(window,"SetupTrayMenu");
+    var resets=Field<List<MenuItem>>(window,"resetPositionItems");
+    Check(resets.Count==2&&resets.All(i=>i.Visibility==Visibility.Visible),"chat anchor can reset from both menus");
+    MenuClick(resets.Last());
+    Check(resets.All(i=>i.Visibility==Visibility.Collapsed)&&Field<string>(window,"headerPlacement")=="menu","tray reset returns to the top bar");
+    Invoke(window,"SelectHeaderPlacement","chat");Invoke(window,"SelectOrientation","vertical");
+    Check(resets.All(i=>i.Visibility==Visibility.Visible),"vertical placement can reset");
+    MenuClick(resets.First());
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<string>(window,"orientation")=="horizontal"&&Field<string>(window,"headerPlacement")=="menu"&&Field<string>(window,"headerMode")=="compact","reset overrides last chat anchor but preserves horizontal size");
+    typeof(OverlayWindow).GetField("topBarPosition",PrivateInstance).SetValue(window,(double?).4);
+    Invoke(window,"SaveDragPosition");
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<double?>(window,"topBarPosition")==.4,"dragged location persists across restarts");
+    Invoke(window,"SetupTrayMenu");
+    var trayReset=Field<List<MenuItem>>(window,"resetPositionItems").Last();
+    Check(trayReset.Visibility==Visibility.Visible,"dragged top bar exposes reset");
+    MenuClick(trayReset);
+    window.Close();window=NewWindow(Path.Combine(directory,"state.json"));
+    Check(Field<double?>(window,"topBarPosition")==null&&Field<string>(window,"headerPlacement")=="menu","reset location persists on top");
+    Known(window);Console.WriteLine("PASS native header-settings");
+  }
+  static void HeaderVisualTest(OverlayWindow window,string directory) {
+    Invoke(window,"SetShowResets",true);Invoke(window,"SetShowCredits",true);
+    Invoke(window,"SelectTheme","dark");Invoke(window,"SetSidebarOpacity",100);
+    var first=Row("5 ч","64%","12.12","18:40","","normal");
+    var weekly=Row("Нед.","95%","19.12","07:01","","normal");
+    var message=new Dictionary<string,object>{{"rows",new object[]{first,weekly}},
+      {"credits",new Dictionary<string,object>{{"display","300k"},{"balance","300000"},{"tone","normal"}}},
+      {"resets",new Dictionary<string,object>{{"availableCount",1},{"date","26.12"},{"time","09:18"},{"tone","normal"}}}};
+    Invoke(window,"Apply",message);
+    foreach(string mode in new[]{"full","compact","ultra"}) {
+      typeof(OverlayWindow).GetField("activeHeaderMode",PrivateInstance).SetValue(window,mode);
+      Field<System.Windows.Shapes.Ellipse>(window,"updateDot").Visibility=Visibility.Visible;
+      Invoke(window,"SavePreview");
+      var visual=(FrameworkElement)((QuotaVisualHost)window.Content).Child;
+      Check(visual.Width==(mode=="full"?374:mode=="compact"?156:54)&&visual.Height==30,"header dimensions");
+      Check(visual.ContextMenu==Field<ContextMenu>(window,"optionsMenu")&&visual.ContextMenu.PlacementTarget==visual,"right-click uses actual header");
+      string summary=System.Windows.Automation.AutomationProperties.GetName(visual);
+      foreach(string text in new[]{"300000","09:18","64%","95%","07:01","18:40","Доступно обновление"})Check(summary.Contains(text),"missing detail "+text);
+      var details=(Border)Method("BuildHeaderDetails").Invoke(window,null);
+      details.Measure(new Size(266,600));details.Arrange(new Rect(new Point(),details.DesiredSize));details.UpdateLayout();
+      Check(((StackPanel)details.Child).Children.Count>=6,"full details for compact presentation");
+      File.Copy(Path.Combine(directory,"panel.png"),Path.Combine(directory,"header-"+mode+".png"),true);
+    }
+    first["unlimited"]=true;first["value"]="∞";first["remaining"]=null;
+    Invoke(window,"Apply",message);Invoke(window,"SetQuotaVisibility","auto");
+    Check((double)Method("HeaderPanelWidth").Invoke(window,new object[]{"compact"})==84,"automatic weekly only");
+    Check((double)Method("HeaderPanelWidth").Invoke(window,new object[]{"ultra"})==46,"one weekly bar fits 46 DIP");
+    Invoke(window,"SavePreview");File.Copy(Path.Combine(directory,"panel.png"),Path.Combine(directory,"header-weekly-ultra.png"),true);
+    typeof(OverlayWindow).GetField("activeHeaderMode",PrivateInstance).SetValue(window,"full");
+    Invoke(window,"SetShowCredits",false);
+    Field<System.Windows.Shapes.Ellipse>(window,"updateDot").Visibility=Visibility.Collapsed;
+    var reset=(Dictionary<string,object>)message["resets"];
+    reset["date"]="—";reset["time"]="—";reset["tone"]="unknown";
+    Invoke(window,"Apply",message);Invoke(window,"SavePreview");
+    var summaryWithoutExpiry=(string)Method("HeaderSummary").Invoke(window,null);
+    Check(summaryWithoutExpiry.Contains("↻ 1")&&summaryWithoutExpiry.Contains("Срок не указан")&&!summaryWithoutExpiry.Contains("—"),"missing expiry is separate from hidden short quota");
+    Check(Field<TextBlock>(window,"resetsPanelDate").Visibility==Visibility.Collapsed&&Field<TextBlock>(window,"resetsPanelTime").Visibility==Visibility.Collapsed,"no placeholder pair in the vertical view");
+    File.Copy(Path.Combine(directory,"panel.png"),Path.Combine(directory,"header-no-expiry.png"),true);
+    reset["date"]="26.12.2026";reset["time"]="09:18";reset["tone"]="normal";
+    Invoke(window,"Apply",message);
+    Check(((string)Method("HeaderSummary").Invoke(window,null)).Contains("09:18"),"a recovered reset time is shown again");
+    Invoke(window,"SetQuotaVisibility","both");Invoke(window,"SelectLanguage","en");Invoke(window,"SelectTheme","light");
+    Check(((string)Method("HeaderSummary").Invoke(window,null)).Contains("∞"),"explicit infinity");
+    typeof(OverlayWindow).GetField("activeHeaderMode",PrivateInstance).SetValue(window,null);Invoke(window,"RefreshHeaderPanel");
+    Check(((QuotaVisualHost)window.Content).Child==Field<Grid>(window,"surface"),"restore normal floating content");
+    Console.WriteLine("PASS native header-visual");
+  }
+  static void TargetIdentityTest(OverlayWindow window) {
+    // Deliberately named ChatGPT.exe, but outside the verified application
+    // package: reject it, without enumerating all processes on each frame.
+    IntPtr own=CreateWindowEx(0x08000080,"STATIC","Own target identity fixture",0x90000000u,-32000,-32000,100,100,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+    try {
+      Check(own!=IntPtr.Zero,"own offscreen identity fixture exists");
+      var method=Method("IsTarget");
+      Check(!(bool)method.Invoke(window,new object[]{own}),"same filename outside trusted package is rejected");
+      double cpu=System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds;
+      for(int i=0;i<50;i++)Check(!(bool)method.Invoke(window,new object[]{own}),"untrusted process stays rejected");
+      cpu=System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds-cpu;
+      Check(cpu<250,"50 identity checks must not enumerate process modules on the GUI thread; cpuMs="+cpu);
+      Known(window);Invoke(window,"SavePreview");
+      Console.WriteLine("PASS native target-identity: rejects untrusted ChatGPT filename with bounded GUI CPU; cpuMs="+cpu);
+    } finally {if(own!=IntPtr.Zero)DestroyWindow(own);}
+  }
+  static void SnapPreviewTest(OverlayWindow window) {
+    var screen=new Native.Rect{Left=-2560,Top=0,Right=0,Bottom=1440};
+    var bar=new Native.Rect{Left=-2560,Top=0,Right=-1,Bottom=540};
+    Check(SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"recorded Snap preview hides the independent sidebar");
+    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621608,bar,screen),"ordinary dragging with topmost Snap hint retains the sidebar");
+    Check(!SidebarSnapPreview.Matches(false,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"stationary windows never use the drag preview rule");
+    Check(!SidebarSnapPreview.Matches(true,false,"XamlExplorerHostIslandWindow",2621600,bar,screen),"a spoofed shell class is rejected");
+    Check(!SidebarSnapPreview.Matches(true,true,"OtherXamlWindow",2621600,bar,screen),"unrelated shell classes are rejected");
+    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",0,bar,screen),"unknown shell style does not authorize hiding");
+    var other=screen;other.Left=0;other.Right=2560;
+    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,other),"another monitor cannot hide this sidebar");
+    bar.Top=100;
+    Check(!SidebarSnapPreview.Matches(true,true,"XamlExplorerHostIslandWindow",2621600,bar,screen),"ordinary floating shell islands do not match a top-edge Snap bar");
+    Known(window);Invoke(window,"SavePreview");Console.WriteLine("PASS native snap-preview: recorded preview, ordinary drag, trusted shell, monitor and stationary boundaries");
+  }
   [STAThread] public static int Main(string[] args) {
     if(args.Length==1&&args[0]=="motion-fixture")return MotionFixture();
     Application app=null;OverlayWindow window=null;
@@ -1670,16 +1918,20 @@ class OverlayNativeTest {
       window=NewWindow(Path.Combine(directory,"state.json"));
       AssertUnshown(window);
       switch(args[0]) {
+        case "rail-resize":RailResizeTest(window);break;
+        case "resize-follow":ResizeFollowTest();break;
+        case "rail-translation":RailTranslationTest(window);break;
+        case "rail-overflow":RailOverflowTest(window);break;
+        case "header-geometry":HeaderGeometryTest(window);break;
+        case "header-resize":HeaderResizeTest(window);break;
+        case "header-settings":HeaderSettingsTest(ref window,directory);break;
+        case "header-visual":HeaderVisualTest(window,directory);break;
         case "sidebar-opacity":SidebarOpacityTest(ref window,directory);break;
         case "floating-native":FloatingNativeTest(window);break;
         case "floating-panel":FloatingPanelTest(ref window,directory);break;
         case "live-tray":LiveTrayTest(ref window,directory);break;
         case "tray-menu":TrayMenuTest(window);break;
-        case "rail-resize":RailResizeTest(window);break;
-        case "resize-follow":ResizeFollowTest();break;
         case "snap-preview":SnapPreviewTest(window);break;
-        case "rail-translation":RailTranslationTest(window);break;
-        case "rail-overflow":RailOverflowTest(window);break;
         case "target-identity":TargetIdentityTest(window);break;
         case "layout":LayoutTest(window);break;
         case "language":LanguageTest(ref window,directory);break;

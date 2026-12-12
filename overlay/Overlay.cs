@@ -140,186 +140,24 @@ namespace QuotaOverlay {
     public void Dispose() {Stop();disposed=true;}
   }
 
-  internal sealed class SidebarControlSnapshot {
-    internal Rect RootBounds;
-    internal readonly List<Rect> Controls=new List<Rect>();
-    internal int Candidates;
-    internal static double FooterStart(IList<RailRegion> controls) {
-      var sorted=new List<RailRegion>(controls);sorted.Sort(delegate(RailRegion a,RailRegion b){return a.Top.CompareTo(b.Top);});
-      double end=Double.NegativeInfinity,gap=0,footer=Double.NegativeInfinity;
-      foreach(var c in sorted){if(!Double.IsNegativeInfinity(end)&&c.Top-end>gap){gap=c.Top-end;footer=c.Top;}end=Math.Max(end,c.Bottom);}
-      return footer;
-    }
-    static bool AlignNavigation(IList<RailRegion> controls,IList<RailRegion> expected) {
-      if(expected==null)return false;
-      var actualTop=new List<RailRegion>();var expectedTop=new List<RailRegion>();
-      double actualFooter=FooterStart(controls),expectedFooter=FooterStart(expected);
-      foreach(var c in controls)if(c.Top<actualFooter)actualTop.Add(c);
-      foreach(var c in expected)if(c.Top<expectedFooter)expectedTop.Add(c);
-      Comparison<RailRegion> order=delegate(RailRegion a,RailRegion b){int n=a.Top.CompareTo(b.Top);return n!=0?n:a.Bottom.CompareTo(b.Bottom);};actualTop.Sort(order);expectedTop.Sort(order);
-      if(actualTop.Count!=expectedTop.Count)return false;
-      for(int i=0;i<actualTop.Count;i++)if(Math.Abs(actualTop[i].Top-expectedTop[i].Top)>2||Math.Abs(actualTop[i].Bottom-expectedTop[i].Bottom)>2)return false;
-      for(int i=0;i<actualTop.Count;i++){actualTop[i].Top=expectedTop[i].Top;actualTop[i].Bottom=expectedTop[i].Bottom;}
-      return true;
-    }
-    internal static IList<RailRegion> ResizeEnvelope(IList<RailRegion> controls,double heightChange) {
-      var result=new List<RailRegion>();
-      // shortcut: the rail gap separates ChatGPT navigation and footer; revalidate if their anchoring changes.
-      double footer=FooterStart(controls);
-      foreach(var c in controls)result.Add(new RailRegion{Top=c.Top+(c.Top>=footer?Math.Min(0,heightChange):0),Bottom=c.Bottom+(c.Top>=footer?Math.Max(0,heightChange):0)});
-      return result;
-    }
-    internal static IList<RailRegion> ProjectFooter(IList<RailRegion> controls,double heightChange) {
-      var result=new List<RailRegion>();double footer=FooterStart(controls);
-      foreach(var c in controls){double shift=c.Top>=footer?heightChange:0;result.Add(new RailRegion{Top=c.Top+shift,Bottom=c.Bottom+shift});}
-      return result;
-    }
-    internal IList<RailRegion> RelativeControls(double scale) {
-      var result=new List<RailRegion>();
-      foreach(var b in Controls)if(!b.IsEmpty&&b.Width>0&&b.Height>0&&b.Left<RootBounds.Left+49*scale&&b.Right>RootBounds.Left+3*scale&&b.Top<RootBounds.Bottom&&b.Bottom>RootBounds.Top)result.Add(new RailRegion{Top=b.Top-RootBounds.Top,Bottom=b.Bottom-RootBounds.Top});
-      return result;
-    }
-    internal IList<RailRegion> Project(Native.Point before,Native.Point after,int width,int height,int afterWidth,int afterHeight,double scale,double afterScale,bool verifiedClientDocument,out bool verified,IList<RailRegion> expectedControls=null) {
-      verified=false;
-      if(width<=0||height<=0||afterWidth<=0||afterHeight<=0||scale<=0||Double.IsNaN(scale)||Double.IsInfinity(scale)||afterScale<=0||Double.IsNaN(afterScale)||Double.IsInfinity(afterScale)||Math.Abs(scale-afterScale)>.001||RootBounds.IsEmpty)return null;
-      if(height!=afterHeight||(verifiedClientDocument&&Math.Abs(RootBounds.Height-height)>2)) {
-        if(!verifiedClientDocument||RootBounds.Height<=0||Double.IsNaN(RootBounds.Height)||Double.IsInfinity(RootBounds.Height)||
-          RootBounds.Width<Math.Min(width,afterWidth)-2||RootBounds.Width>Math.Max(width,afterWidth)+2||
-          RootBounds.Left<Math.Min(before.X,after.X)-2||RootBounds.Left>Math.Max(before.X,after.X)+2||
-          RootBounds.Top<Math.Min(before.Y,after.Y)-2||RootBounds.Top>Math.Max(before.Y,after.Y)+2)return null;
-        var relative=new List<RailRegion>();
-        foreach(var b in Controls)if(!b.IsEmpty&&b.Width>0&&b.Height>0&&b.Left<RootBounds.Left+49*scale&&b.Right>RootBounds.Left+3*scale&&b.Top<RootBounds.Bottom&&b.Bottom>RootBounds.Top)relative.Add(new RailRegion{Top=b.Top-RootBounds.Top,Bottom=b.Bottom-RootBounds.Top});
-        if(!AlignNavigation(relative,expectedControls))return null;
-        // The receipt can span two heights; reserve the swept bounds instead of discarding it.
-        var envelope=ResizeEnvelope(relative,afterHeight-RootBounds.Height);
-        double uncertainty=Math.Abs((double)after.Y-before.Y)+Math.Abs((double)afterHeight-height);
-        double footer=FooterStart(relative);
-        for(int i=0;i<envelope.Count;i++)if(relative[i].Top>=footer){envelope[i].Top-=uncertainty;envelope[i].Bottom+=uncertainty;}
-        verified=true;return envelope;
-      }
-      if(width!=afterWidth||height!=afterHeight)return null;
-      bool moved=before.X!=after.X||before.Y!=after.Y;
-      bool fullClient=Math.Abs(RootBounds.Width-width)<=2&&Math.Abs(RootBounds.Height-height)<=2;
-      if(verifiedClientDocument&&!fullClient)return null;
-      verified=fullClient&&(moved?verifiedClientDocument:Math.Abs(RootBounds.Left-before.X)<=2&&Math.Abs(RootBounds.Top-before.Y)<=2);
-      if(!moved&&fullClient&&!verified)return null;
-      if(moved&&!verified)return null;
-      // During translation, root and control bounds come from one cache receipt.
-      // Never combine its screen coordinates with a later native window origin.
-      double left=moved?RootBounds.Left:before.X,top=moved?RootBounds.Top:before.Y;
-      var result=new List<RailRegion>();
-      foreach(var b in Controls)if(!b.IsEmpty&&b.Width>0&&b.Height>0&&b.Left<left+49*scale&&b.Right>left+3*scale&&b.Top<top+height&&b.Bottom>top)result.Add(new RailRegion{Top=b.Top-top,Bottom=b.Bottom-top});
-      // UIA batching is not an atomic frame guarantee. While moving, accept a
-      // receipt only when it confirms the last verified relative control map.
-      if(moved) {
-        if(expectedControls==null||expectedControls.Count!=result.Count)return null;
-        var expected=new List<RailRegion>(expectedControls);var actual=new List<RailRegion>(result);
-        Comparison<RailRegion> order=delegate(RailRegion a,RailRegion b){int c=a.Top.CompareTo(b.Top);return c!=0?c:a.Bottom.CompareTo(b.Bottom);};expected.Sort(order);actual.Sort(order);
-        for(int i=0;i<expected.Count;i++)if(Math.Abs(expected[i].Top-actual[i].Top)>2||Math.Abs(expected[i].Bottom-actual[i].Bottom)>2)return null;
-        return new List<RailRegion>(expectedControls);
-      }
-      return result;
-    }
-  }
-  internal sealed class SidebarGeometrySource:IDisposable {
-    internal sealed class Sample {internal IntPtr Target;internal int Width,Height;internal double Scale;internal long At;internal bool Verified,FooterAnchored;internal IList<RailRegion> Controls;}
-    readonly object gate=new object();readonly Stopwatch clock=Stopwatch.StartNew();Sample sample,anchorReference;
-    bool busy,disposed;long next,lastRequested=-1000;
-    internal Action Updated;
-    internal static IList<RailRegion> CurrentControls(Sample value,IntPtr target,int width,int height,double scale,long now) {
-      if(value==null||value.Controls==null||value.Target!=target||width<=0||height<=0||scale<=0||Math.Abs(value.Scale-scale)>=.001||Double.IsNaN(scale)||Double.IsInfinity(scale)||now<value.At||now-value.At>3000)return null;
-      if(value.Width==width&&value.Height==height)return value.Controls;
-      return value.Verified?(value.FooterAnchored&&value.Width==width?SidebarControlSnapshot.ProjectFooter(value.Controls,height-value.Height):SidebarControlSnapshot.ResizeEnvelope(value.Controls,height-value.Height)):null;
-    }
-    internal static bool FooterTracksResize(Sample before,Sample after) {
-      // Learn anchoring from two coherent document receipts, not from a guessed
-      // footer location. Any navigation/offset change revokes the prediction.
-      if(before==null||after==null||!before.Verified||!after.Verified||before.Target!=after.Target||Math.Abs(before.Scale-after.Scale)>.001||Math.Abs(before.Width-after.Width)>2||after.At<before.At||after.At-before.At>3000||before.Controls==null||after.Controls==null||before.Controls.Count!=after.Controls.Count)return false;
-      var a=new List<RailRegion>(before.Controls);var b=new List<RailRegion>(after.Controls);
-      Comparison<RailRegion> order=delegate(RailRegion x,RailRegion y){int n=x.Top.CompareTo(y.Top);return n!=0?n:x.Bottom.CompareTo(y.Bottom);};a.Sort(order);b.Sort(order);
-      double oldFooter=SidebarControlSnapshot.FooterStart(a),newFooter=SidebarControlSnapshot.FooterStart(b),tolerance=2*after.Scale;bool navigation=false,footer=false;
-      for(int i=0;i<a.Count;i++) {
-        bool oldBottom=a[i].Top>=oldFooter,newBottom=b[i].Top>=newFooter;if(oldBottom!=newBottom)return false;
-        if(oldBottom){footer=true;if(Math.Abs((a[i].Top-before.Height)-(b[i].Top-after.Height))>tolerance||Math.Abs((a[i].Bottom-before.Height)-(b[i].Bottom-after.Height))>tolerance)return false;}
-        else {navigation=true;if(Math.Abs(a[i].Top-b[i].Top)>tolerance||Math.Abs(a[i].Bottom-b[i].Bottom)>tolerance)return false;}
-      }
-      return navigation&&footer&&(before.FooterAnchored||Math.Abs(before.Height-after.Height)>tolerance);
-    }
-    internal static IList<RailRegion> ProjectAnchoredReceipt(Sample receipt,int beforeWidth,int afterWidth,int afterHeight) {
-      if(receipt==null||!receipt.FooterAnchored||beforeWidth!=afterWidth||Math.Abs(receipt.Width-afterWidth)>2)return null;
-      return SidebarControlSnapshot.ProjectFooter(receipt.Controls,afterHeight-receipt.Height);
-    }
-    AutomationElement document;IntPtr documentTarget;bool documentFillsClient;
-    long lastDuration;int lastControls,lastVisited;bool lastBottom;string lastError;
-    internal object Debug {get{lock(gate)return new{busy=busy,duration=lastDuration,controls=lastControls,candidates=lastVisited,bottom=lastBottom,anchored=sample!=null&&sample.FooterAnchored,error=lastError,age=sample==null?-1:clock.ElapsedMilliseconds-sample.At};}}
-    internal static SidebarControlSnapshot MeasureSnapshot(AutomationElement root,uint excludedProcess) {
-      var filters=new List<System.Windows.Automation.Condition>();
-      foreach(var type in new[]{ControlType.Window,ControlType.Document,ControlType.Button,ControlType.Hyperlink,ControlType.MenuItem,ControlType.TabItem,ControlType.ComboBox,ControlType.CheckBox,ControlType.Edit})filters.Add(new PropertyCondition(AutomationElement.ControlTypeProperty,type));
-      var request=new CacheRequest{TreeScope=TreeScope.Subtree,TreeFilter=new OrCondition(filters.ToArray()),AutomationElementMode=AutomationElementMode.None};
-      foreach(var property in new[]{AutomationElement.BoundingRectangleProperty,AutomationElement.ProcessIdProperty,AutomationElement.ControlTypeProperty})request.Add(property);
-      var cachedRoot=root.GetUpdatedCache(request);var result=new SidebarControlSnapshot{RootBounds=cachedRoot.Cached.BoundingRectangle};
-      var pending=new Stack<AutomationElement>();pending.Push(cachedRoot);
-      while(pending.Count>0) {
-        if(++result.Candidates>4096)return null;var element=pending.Pop();var c=element.Cached;
-        if(c.ProcessId==excludedProcess)continue;
-        if(c.ControlType!=ControlType.Document&&c.ControlType!=ControlType.Window)result.Controls.Add(c.BoundingRectangle);
-        var children=element.CachedChildren;for(int i=children.Count-1;i>=0;i--)pending.Push(children[i]);
-      }
-      return result;
-    }
-    internal static IList<RailRegion> MeasureControls(AutomationElement root,double left,double top,double height,double scale,uint excludedProcess,out int visited) {
-      var snapshot=MeasureSnapshot(root,excludedProcess);visited=snapshot==null?4097:snapshot.Candidates;if(snapshot==null)return null;
-      var result=new List<RailRegion>();foreach(var b in snapshot.Controls)if(!b.IsEmpty&&b.Width>0&&b.Height>0&&b.Left<left+49*scale&&b.Right>left+3*scale&&b.Top<top+height&&b.Bottom>top)result.Add(new RailRegion{Top=b.Top-top,Bottom=b.Bottom-top});return result;
-    }
-    internal IList<RailRegion> Read(IntPtr target,int width,int height,double scale){
-      lock(gate){long now=clock.ElapsedMilliseconds;if(disposed||target==IntPtr.Zero)return null;
-        bool changed=sample==null||sample.Target!=target||sample.Width!=width||sample.Height!=height||Math.Abs(sample.Scale-scale)>=.001;
-        if(!busy&&(now>=next||(changed&&now-lastRequested>=100))){busy=true;lastRequested=now;next=now+1000;ThreadPool.QueueUserWorkItem(delegate{
-          Sample value=null;long began=clock.ElapsedMilliseconds,measuredAt=began;int count=0,visited=0;bool bottom=false;string error=null;
-          try{Native.Rect current;var origin=new Native.Point();
-            if(Native.IsWindow(target)&&Native.GetClientRect(target,out current)&&current.Right==width&&current.Bottom==height&&Native.ClientToScreen(target,ref origin)){
-              var controls=new List<RailRegion>();
-              // Query the app web document only. Our own monitor window must
-              // stay outside the accessibility query.
-              if(document==null||documentTarget!=target){document=AutomationElement.FromHandle(target).FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document));documentTarget=target;documentFillsClient=false;}
-              var root=document;if(root==null)throw new InvalidOperationException("Document unavailable");measuredAt=clock.ElapsedMilliseconds;
-              var snapshot=MeasureSnapshot(root,(uint)Process.GetCurrentProcess().Id);if(snapshot==null)throw new InvalidOperationException("Incomplete rail measurement");visited=snapshot.Candidates;
-              var afterOrigin=new Native.Point();Native.Rect afterRect;bool verified;
-              if(Native.GetClientRect(target,out afterRect)&&Native.ClientToScreen(target,ref afterOrigin)) {
-                Sample previous;lock(gate)previous=sample;
-                var expected=previous!=null&&previous.Target==target&&Math.Abs(previous.Scale-scale)<.001?previous.Controls:null;
-                var measured=snapshot.Project(origin,afterOrigin,width,height,afterRect.Right,afterRect.Bottom,scale,Native.GetDpiForWindow(target)/96.0,documentFillsClient,out verified,expected);documentFillsClient=documentFillsClient||verified;
-                if(measured!=null) {
-                  bool anchored=false;
-                  if(verified) {
-                    var receipt=new Sample{Target=target,Width=(int)Math.Round(snapshot.RootBounds.Width),Height=(int)Math.Round(snapshot.RootBounds.Height),Scale=scale,At=measuredAt,Verified=true,Controls=snapshot.RelativeControls(scale)};
-                    lock(gate){receipt.FooterAnchored=FooterTracksResize(anchorReference,receipt);if(!disposed)anchorReference=receipt;}
-                    var projected=ProjectAnchoredReceipt(receipt,width,afterRect.Right,afterRect.Bottom);
-                    if(projected!=null){measured=projected;anchored=true;}
-                  }
-                  controls.AddRange(measured);bool bottomKnown=false;foreach(var control in controls)if(control.Bottom>afterRect.Bottom-120*scale&&control.Top>afterRect.Bottom/2)bottomKnown=true;count=controls.Count;bottom=bottomKnown;
-                  if(controls.Count>=3&&bottomKnown)value=new Sample{Target=target,Width=afterRect.Right,Height=afterRect.Bottom,Scale=scale,At=measuredAt,Verified=verified,FooterAnchored=anchored,Controls=controls};
-                }
-              }
-            }
-          }catch(Exception exception){document=null;documentFillsClient=false;error=exception.GetType().Name;}
-          Action updated=null;
-          lock(gate){busy=false;lastDuration=clock.ElapsedMilliseconds-measuredAt;lastControls=count;lastVisited=visited;lastBottom=bottom;lastError=error;if(!disposed&&lastDuration<=1600&&value!=null){sample=value;updated=Updated;}}
-          if(updated!=null)updated();
-        });}
-        return CurrentControls(sample,target,width,height,scale,now);
-      }
-    }
-    public void Dispose(){lock(gate){disposed=true;sample=null;anchorReference=null;}}
-  }
-  public class OverlayWindow : Window {
-    readonly SidebarGeometrySource sidebarGeometry=new SidebarGeometrySource();
+  public partial class OverlayWindow : Window {
+    readonly HeaderGeometrySource headerGeometry=new HeaderGeometrySource();
+    internal Func<IntPtr,int,double,string,HeaderSlot> readHeader;
+    string activeHeaderMode;
     readonly SidebarSnapPreview snapPreview=new SidebarSnapPreview();
     bool sidebarPointer,sidebarDragged,sidebarSuppressClick;
     double sidebarPointerX,sidebarPointerY,sidebarPointerOffset;
-    double? sidebarPosition,floatingX,floatingY;
+    double? sidebarPosition,topBarPosition,floatingX,floatingY;
     bool sidebarPinned;
-    MenuItem sidebarPinItem,traySidebarPinItem;
+    const string DefaultOrientation="horizontal",DefaultPlacement="menu";
+    string orientation=DefaultOrientation,headerPlacement=DefaultPlacement,lastHorizontalPlacement=DefaultPlacement,headerMode="full";
+    bool Horizontal {get{return orientation=="horizontal";}}
+    bool HeaderPinned {get{return Horizontal&&headerPlacement!="free";}}
+    bool OnTopBar {get{return Horizontal&&headerPlacement=="menu";}}
+    readonly List<MenuItem> placementChoices=new List<MenuItem>(),orientationChoices=new List<MenuItem>();
+    readonly List<MenuItem> modeChoices=new List<MenuItem>(),resetPositionItems=new List<MenuItem>();
+    readonly List<Separator> placementSeparators=new List<Separator>();
+    MenuItem detailsItem;
     double sidebarPointerOffsetX;
     TargetFrame lastSidebarFrame;
     string sidebarStatus="waiting";
@@ -358,6 +196,7 @@ namespace QuotaOverlay {
     int EffectiveContourIndex {get{return contourWindow=="weekly"||shortUnlimited||quotaVisibility=="weekly"?1:0;}}
     DateTime nextThemeCheck=DateTime.MinValue;
     string lastState="",previewError="",stateWriteError="";
+    long lastStateWrite;
     int receivedUpdates;
     object view,diagnosticState;
     Border panel,divider;
@@ -411,6 +250,7 @@ namespace QuotaOverlay {
     MenuItem showCreditsItem,trayShowCreditsItem;
     Border resetsBlock;
     TextBlock resetsPanelCount,resetsPanelDate,resetsPanelTime;
+    bool hasResetExpiry;
     MenuItem showResetsItem,trayShowResetsItem;
     Action<Window> showUpdateDialog=delegate(Window dialog){dialog.Show();};
     Action<string> openReleasePage=delegate(string url){Process.Start(new ProcessStartInfo(url){UseShellExecute=true});};
@@ -423,7 +263,8 @@ namespace QuotaOverlay {
 
     public OverlayWindow(string statePath):this(statePath,null) { }
     internal OverlayWindow(string statePath,ThemeResolver resolver,Func<IntPtr,bool> matchTarget=null,Func<TaskbarSnapshot> readTaskbarSnapshot=null) {
-      sidebarGeometry.Updated=delegate {if(!closing&&!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(delegate {if(!closing)UpdatePlacement();}));};
+      readHeader=(handle,width,scale,row)=>headerGeometry.Read(handle,width,scale,row,MotionActive());
+      headerGeometry.Updated=delegate {if(!closing&&!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(delegate {if(!closing)UpdatePlacement();}));};
       targetMatcher=matchTarget;
       taskbarSnapshotReader=readTaskbarSnapshot;
       stateFile=statePath;
@@ -441,7 +282,17 @@ namespace QuotaOverlay {
       taskbarSide=preferences.ContainsKey("taskbarSide")&&Convert.ToString(preferences["taskbarSide"])=="right"?"right":"left";
       taskbarPosition=PositionPreference(preferences,"taskbarPosition");
       sidebarPosition=PositionPreference(preferences,"sidebarPosition");
-      sidebarPinned=BooleanPreference(preferences,"sidebarPinned",true);
+      topBarPosition=PositionPreference(preferences,"topBarPosition");
+      string placement=preferences.TryGetValue("headerPlacement",out choice)?choice as string:null;
+      string savedOrientation=preferences.TryGetValue("orientation",out choice)?choice as string:null;
+      bool legacyFree=placement=="free"||(placement==null&&!BooleanPreference(preferences,"sidebarPinned",true));
+      if(savedOrientation=="vertical"||(savedOrientation!="horizontal"&&legacyFree))orientation="vertical";
+      if(placement=="chat"||(placement=="free"&&savedOrientation!=null))lastHorizontalPlacement=placement;
+      headerPlacement=Horizontal?lastHorizontalPlacement:"free";
+      string savedHeaderMode=preferences.TryGetValue("headerMode",out choice)?choice as string:null;
+      if(savedHeaderMode=="compact"||savedHeaderMode=="partial")headerMode="compact";
+      else if(savedHeaderMode=="ultra")headerMode="ultra";
+      sidebarPinned=HeaderPinned;
       floatingX=PositionPreference(preferences,"floatingX");floatingY=PositionPreference(preferences,"floatingY");
       object savedTransparency;
       backgroundTransparency=preferences.TryGetValue("backgroundTransparency",out savedTransparency)&&savedTransparency is int&&(int)savedTransparency>=0&&(int)savedTransparency<=100?(int)savedTransparency:50;
@@ -536,7 +387,7 @@ namespace QuotaOverlay {
         if(updateDotPreviewTimer!=null)updateDotPreviewTimer.Stop();
         if(networkWatched)NetworkChange.NetworkAvailabilityChanged-=OnNetworkAvailabilityChanged;
         if(updateDialog!=null)updateDialog.Close();
-        DisposeTaskbarView();sidebarGeometry.Dispose();
+        CloseHeaderDetails();DisposeTaskbarView();headerGeometry.Dispose();
         if(menuDismiss!=null)menuDismiss.Dispose();StopTracking();
         if(stopWait!=null)stopWait.Unregister(null);if(stopEvent!=null)stopEvent.Dispose();
         if(trayMenu!=null)trayMenu.IsOpen=false;if(trayMenuDismiss!=null)trayMenuDismiss.Dispose();
@@ -572,7 +423,7 @@ namespace QuotaOverlay {
       if(closing)return;
       if(ev==3){QueuePlacementRefresh();return;}
       if(window!=target||target==IntPtr.Zero||(obj!=0&&obj!=-4)||child!=0)return;
-      if(ev==0xA)interactiveMove=true;
+      if(ev==0xA){interactiveMove=true;CloseHeaderDetails();}
       if(ev==0xB) {
         interactiveMove=false;motionTracker.Stop();SyncTargetFrame();QueuePlacementRefresh();return;
       }
@@ -822,19 +673,13 @@ namespace QuotaOverlay {
         updatesItem.IsEnabled=false;updatesItem.Header=T("checkingUpdates");Command("check-updates");
       };optionsMenu.Items.Add(updatesItem);
       liveTrayPanelItem=Menu("liveTrayIcon",true);liveTrayPanelItem.Click+=delegate {SetLiveTrayIcon(liveTrayPanelItem.IsChecked);};optionsMenu.Items.Add(liveTrayPanelItem);
-      var modes=Menu("view");
-      fullModeItem=Menu("full",true);fullModeItem.Click+=delegate {SelectMode("full");};
-      compactModeItem=Menu("compact",true);compactModeItem.Click+=delegate {SelectMode("compact");};
-      ultraModeItem=Menu("ultra",true);ultraModeItem.Click+=delegate {SelectMode("ultra");};
-      modes.Items.Add(fullModeItem);modes.Items.Add(compactModeItem);modes.Items.Add(ultraModeItem);optionsMenu.Items.Add(modes);
-      sidebarPinItem=Menu("sidebarPinned",true);sidebarPinItem.Click+=delegate {SetSidebarPinned(sidebarPinItem.IsChecked);};optionsMenu.Items.Add(sidebarPinItem);
+      fullModeItem=Menu("full",true);compactModeItem=Menu("compact",true);ultraModeItem=Menu("ultra",true);
       sidebarOpacityLabel=new TextBlock {FontSize=12,Margin=new Thickness(0,0,0,5)};
       sidebarOpacitySlider=new Slider {Minimum=0,Maximum=100,Value=sidebarBackgroundOpacity,Width=195,TickFrequency=1,IsSnapToTickEnabled=true,IsMoveToPointEnabled=true,Focusable=false};
       TaskbarAppearance.ApplySliderStyle(sidebarOpacitySlider);
       sidebarOpacitySlider.ValueChanged+=delegate {if(!syncingSidebarOpacity)SetSidebarOpacity((int)Math.Round(sidebarOpacitySlider.Value));};
       var opacityContent=new StackPanel();opacityContent.Children.Add(sidebarOpacityLabel);opacityContent.Children.Add(sidebarOpacitySlider);
       var opacityItem=new MenuItem {Header=opacityContent,StaysOpenOnClick=true};optionsMenu.Items.Add(opacityItem);SyncSidebarOpacityControl();
-      var resetPosition=Menu("resetPosition");resetPosition.Click+=delegate{ResetSidebarPosition();};optionsMenu.Items.Add(resetPosition);
       var taskbar=Menu("taskbar");
       taskbarEnabledItem=Menu("taskbarShow",true);taskbarEnabledItem.Click+=delegate {SetTaskbarEnabled(taskbarEnabledItem.IsChecked);};
       taskbarResetPositionItem=Menu("taskbarResetPosition");taskbarResetPositionItem.Click+=delegate {ResetTaskbarPosition();};
@@ -873,15 +718,75 @@ namespace QuotaOverlay {
       var original=new Dictionary<string,MenuItem>();
       foreach(object entry in optionsMenu.Items) {var item=entry as MenuItem;if(item!=null&&item.Tag is string)original[(string)item.Tag]=item;}
       optionsMenu.Items.Clear();
+      detailsItem=Menu("headerDetails");
+      detailsItem.Click+=delegate {Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(ToggleHeaderDetails));};
+      optionsMenu.Items.Add(detailsItem);
       optionsMenu.Items.Add(original["refresh"]);optionsMenu.Items.Add(original["availableResets"]);optionsMenu.Items.Add(MenuSeparator());
       var content=Menu("panelContent");content.Items.Add(original["showResets"]);content.Items.Add(original["showCredits"]);content.Items.Add(QuotaVisibilityMenu());optionsMenu.Items.Add(content);
-      var appearance=Menu("appearance");appearance.Items.Add(original["view"]);appearance.Items.Add(original["indicator"]);appearance.Items.Add(original["source"]);appearance.Items.Add(MenuSeparator());appearance.Items.Add(original["theme"]);appearance.Items.Add(opacityItem);optionsMenu.Items.Add(appearance);
-      var placement=Menu("placement");placement.Items.Add(original["sidebarPinned"]);placement.Items.Add(original["resetPosition"]);placement.Items.Add(MenuSeparator());placement.Items.Add(original["taskbar"]);placement.Items.Add(original["liveTrayIcon"]);optionsMenu.Items.Add(placement);
+      var appearance=Menu("appearance");appearance.Items.Add(original["indicator"]);appearance.Items.Add(original["source"]);appearance.Items.Add(MenuSeparator());appearance.Items.Add(original["theme"]);appearance.Items.Add(opacityItem);optionsMenu.Items.Add(appearance);
+      optionsMenu.Items.Add(PlacementMenu(original["taskbar"],original["liveTrayIcon"],fullModeItem,compactModeItem,ultraModeItem));
       var settings=Menu("settings");settings.Items.Add(original["language"]);settings.Items.Add(original["autostart"]);optionsMenu.Items.Add(settings);
       showUpdateDotItem=Menu("showUpdateDot",true);
       showUpdateDotItem.Click+=delegate {SetShowUpdateDot(showUpdateDotItem.IsChecked);};
       settings.Items.Add(showUpdateDotItem);
       optionsMenu.Items.Add(MenuSeparator());optionsMenu.Items.Add(original["checkUpdates"]);optionsMenu.Items.Add(MenuSeparator());optionsMenu.Items.Add(original["pauseUpdates"]);optionsMenu.Items.Add(original["stop"]);
+    }
+    MenuItem PlacementMenu(MenuItem taskbar,MenuItem liveIcon,params MenuItem[] sizes) {
+      var placement=Menu("placement");
+      foreach(string value in new[]{"vertical","horizontal"}) {
+        string selected=value;
+        var item=Menu(value,true);
+        item.Click+=delegate {SelectOrientation(selected);};
+        orientationChoices.Add(item);placement.Items.Add(item);
+      }
+      var separator=MenuSeparator();placementSeparators.Add(separator);placement.Items.Add(separator);
+      foreach(string value in new[]{"menu","chat","free"}) {
+        string selected=value;
+        var item=Menu("placement_"+value,true);
+        item.Click+=delegate {SelectHeaderPlacement(selected);};
+        placementChoices.Add(item);placement.Items.Add(item);
+      }
+      placement.Items.Add(MenuSeparator());
+      var modes=Menu("view");
+      foreach(var item in sizes) {
+        string mode=(string)item.Tag;
+        item.Click+=delegate {if(Horizontal)SelectHeaderMode(mode);else SelectMode(mode);};
+        modeChoices.Add(item);modes.Items.Add(item);
+      }
+      placement.Items.Add(modes);
+      var reset=Menu("resetPosition");reset.Click+=delegate {ResetSidebarPosition();};
+      resetPositionItems.Add(reset);placement.Items.Add(reset);
+      placement.Items.Add(MenuSeparator());placement.Items.Add(taskbar);placement.Items.Add(liveIcon);
+      return placement;
+    }
+    void SelectOrientation(string value) {
+      if(value!="horizontal"&&value!="vertical")return;
+      SetHeaderPreferences(value,lastHorizontalPlacement,headerMode);
+    }
+    void SelectHeaderPlacement(string value) {
+      if(value!="menu"&&value!="chat"&&value!="free")return;
+      SetHeaderPreferences("horizontal",value,headerMode);
+    }
+    void SelectHeaderMode(string mode) {
+      if(mode!="full"&&mode!="compact"&&mode!="ultra")return;
+      SetHeaderPreferences(orientation,lastHorizontalPlacement,mode);
+    }
+    void SetHeaderPreferences(string direction,string placement,string mode,bool resetPosition=false) {
+      bool clearFloating=resetPosition&&!HeaderPinned;
+      double? x=clearFloating?null:floatingX,y=clearFloating?null:floatingY;
+      try {
+        Preferences.Update(settingsFile,p=>{
+          p["orientation"]=direction;p["headerPlacement"]=placement;p["headerMode"]=mode;
+          p["sidebarPinned"]=direction=="horizontal"&&placement!="free";
+          // Keep the last floating position independent of the two header anchors.
+          if(!HeaderPinned){p["floatingX"]=x;p["floatingY"]=y;}
+          if(resetPosition)p["topBarPosition"]=null;
+        });
+      }catch{SyncMenu();return;}
+      floatingX=x;floatingY=y;if(resetPosition)topBarPosition=null;
+      orientation=direction;lastHorizontalPlacement=placement;
+      headerPlacement=Horizontal?placement:"free";headerMode=mode;sidebarPinned=HeaderPinned;
+      SyncMenu();HeaderSettingsChanged();
     }
     MenuItem QuotaVisibilityMenu() {
       var menu=Menu("quotaVisibility");
@@ -912,15 +817,22 @@ namespace QuotaOverlay {
       if(updatesItem!=null)updatesItem.Header=T(updateDialogInstalling?"updateProgressMenu":updatesItem.IsEnabled?"checkUpdates":"checkingUpdates");
       if(showUpdateDotItem!=null)showUpdateDotItem.IsChecked=showUpdateDot;
       taskbarEnabledItem.IsChecked=taskbarEnabled;
-      if(sidebarPinItem!=null)sidebarPinItem.IsChecked=sidebarPinned;
-      if(traySidebarPinItem!=null)traySidebarPinItem.IsChecked=sidebarPinned;
+      var visibility=Horizontal?Visibility.Visible:Visibility.Collapsed;
+      if(detailsItem!=null)detailsItem.Visibility=visibility;
+      foreach(var item in orientationChoices)item.IsChecked=(string)item.Tag==orientation;
+      foreach(var separator in placementSeparators)separator.Visibility=visibility;
+      foreach(var item in placementChoices) {
+        item.Visibility=visibility;
+        item.IsChecked=Horizontal&&(string)item.Tag=="placement_"+headerPlacement;
+      }
+      foreach(var item in modeChoices)item.IsChecked=(string)item.Tag==(Horizontal?headerMode:preferredMode);
+      foreach(var item in resetPositionItems)item.Visibility=OnTopBar&&topBarPosition.GetValueOrDefault()==0?Visibility.Collapsed:Visibility.Visible;
       if(liveTrayPanelItem!=null)liveTrayPanelItem.IsChecked=liveTrayIcon;
       if(liveTrayItem!=null)liveTrayItem.IsChecked=liveTrayIcon;
       if(taskbarTrayItem!=null)taskbarTrayItem.IsChecked=taskbarEnabled;
       fullProgressItem.IsChecked=fullProgressMode=="bars";fullOutlineItem.IsChecked=fullProgressMode=="outline";fullOffItem.IsChecked=fullProgressMode=="off";
       fullBothItem.IsChecked=fullProgressMode=="both";
       shortProgressItem.IsChecked=EffectiveContourIndex==0;weeklyProgressItem.IsChecked=EffectiveContourIndex==1;shortProgressItem.IsEnabled=!shortUnlimited&&quotaVisibility!="weekly";
-      fullModeItem.IsChecked=preferredMode=="full";compactModeItem.IsChecked=preferredMode=="compact";ultraModeItem.IsChecked=preferredMode=="ultra";
       themeDarkItem.IsChecked=themeMode=="dark";themeLightItem.IsChecked=themeMode=="light";themeAutoItem.IsChecked=themeMode=="auto";
       autostartItem.IsChecked=autoStartEnabled;autostartItem.IsEnabled=!autostartBusy;
       pauseUpdatesItem.Header=T(paused?"resumeUpdates":"pauseUpdates");
@@ -983,20 +895,35 @@ namespace QuotaOverlay {
       // Unknown data has no fill and must never masquerade as this alarm.
       return !remaining.HasValue?0:remaining.Value==0?1:remaining.Value/100;
     }
+    void ToggleHeaderMode() {
+      string mode=activeHeaderMode??headerMode;
+      if(mode=="ultra"&&lastSidebarFrame!=null&&lastSidebarFrame.Show) {
+        var frame=lastSidebarFrame;
+        double room=frame.Slot!=null?frame.Slot.End-frame.Slot.Start:
+          frame.Rect.Right-frame.Rect.Left-8*frame.Scale;
+        if(room<HeaderPanelWidth("compact")*frame.Scale)return;
+      }
+      SelectHeaderMode(mode=="full"?"compact":mode=="compact"?"ultra":"full");
+    }
     void ToggleMode() {
+      if(Horizontal){ToggleHeaderMode();return;}
+      if(presentationMode=="ultra"&&lastSidebarFrame!=null&&lastSidebarFrame.Show) {
+        var frame=lastSidebarFrame;
+        if(frame.Rect.Bottom-frame.Rect.Top<(Layout.HeightForMode("compact",showResets,showCredits,staleRowCount,ShortLayout)+8)*frame.Scale)return;
+      }
       SelectMode(presentationMode=="full"?"compact":presentationMode=="compact"?"ultra":"full");
     }
     void SelectMode(string mode) {
       if(mode!="full" && mode!="compact" && mode!="ultra")return;
-      if(lastSidebarFrame!=null&&lastSidebarFrame.Show) {
+      if(!Horizontal&&lastSidebarFrame!=null&&lastSidebarFrame.Show) {
         var frame=lastSidebarFrame;
         double height=frame.Rect.Bottom-frame.Rect.Top;
-        double margin=sidebarPinned?0:4*frame.Scale;
-        var next=sidebarPinned?Layout.Place(frame.Origin.X,frame.Origin.Y,frame.Rect.Right-frame.Rect.Left,height,frame.Scale,mode,showResets,showCredits,staleRowCount,ShortLayout):Layout.PlaceFloating(frame.Origin.X,frame.Origin.Y,frame.Rect.Right-frame.Rect.Left,height,frame.Scale,mode,floatingX,floatingY,showResets,showCredits,staleRowCount,ShortLayout);
+        double margin=4*frame.Scale;
+        var next=Layout.PlaceFloating(frame.Origin.X,frame.Origin.Y,frame.Rect.Right-frame.Rect.Left,height,frame.Scale,mode,floatingX,floatingY,showResets,showCredits,staleRowCount,ShortLayout);
         var position=Layout.PositionForBottom(frame.Placement.Y+frame.Placement.Height,frame.Origin.Y+margin,height-2*margin,next.Height);
         if(position.HasValue) {
-          if(sidebarPinned)sidebarPosition=position;else floatingY=position;
-          try{Preferences.Update(settingsFile,p=>p[sidebarPinned?"sidebarPosition":"floatingY"]=position.Value);}catch{}
+          floatingY=position;
+          try{Preferences.Update(settingsFile,p=>p["floatingY"]=position.Value);}catch{}
         }
       }
       preferredMode=mode;preferCompact=mode!="full";
@@ -1101,23 +1028,20 @@ namespace QuotaOverlay {
     void SetupTrayMenu() {
       trayMenu=new ContextMenu {StaysOpen=false,Resources=optionsMenu.Resources,Template=optionsMenu.Template,FontSize=12,
         Background=Brush(palette.MenuSurface),Foreground=Brush(palette.MenuText),Placement=System.Windows.Controls.Primitives.PlacementMode.MousePoint};
-      var refresh=Menu("refreshNow");refresh.Click+=delegate {Command("refresh");};trayMenu.Items.Add(refresh);
-      trayShowResetsItem=Menu("showResets",true);trayShowResetsItem.Click+=delegate {SetShowResets(trayShowResetsItem.IsChecked);};trayMenu.Items.Add(trayShowResetsItem);
-      trayResetsItem=Menu("availableResets");trayResetsItem.SubmenuOpened+=delegate {RefreshResetsMenu();Command("refresh");};trayMenu.Items.Add(trayResetsItem);resetsMenuSignature="";
-      trayShowCreditsItem=Menu("showCredits",true);trayShowCreditsItem.Click+=delegate {SetShowCredits(trayShowCreditsItem.IsChecked);};trayMenu.Items.Add(trayShowCreditsItem);
-      pause.Click+=delegate {TogglePaused();};trayMenu.Items.Add(pause);
+      var refresh=Menu("refreshNow");refresh.Click+=delegate {Command("refresh");};
+      trayShowResetsItem=Menu("showResets",true);trayShowResetsItem.Click+=delegate {SetShowResets(trayShowResetsItem.IsChecked);};
+      trayResetsItem=Menu("availableResets");trayResetsItem.SubmenuOpened+=delegate {RefreshResetsMenu();Command("refresh");};resetsMenuSignature="";
+      trayShowCreditsItem=Menu("showCredits",true);trayShowCreditsItem.Click+=delegate {SetShowCredits(trayShowCreditsItem.IsChecked);};
+      pause.Click+=delegate {TogglePaused();};
       taskbarTrayItem=Menu("taskbarShow",true);taskbarTrayItem.Click+=delegate {SetTaskbarEnabled(taskbarTrayItem.IsChecked);};
       taskbarTrayGroup=Menu("taskbar");
       trayTaskbarResetPositionItem=Menu("taskbarResetPosition");trayTaskbarResetPositionItem.Click+=delegate {ResetTaskbarPosition();};
       taskbarTrayGroup.Items.Add(taskbarTrayItem);taskbarTrayGroup.Items.Add(TaskbarContentMenu());taskbarTrayGroup.Items.Add(trayTaskbarResetPositionItem);
       liveTrayItem=Menu("liveTrayIcon",true);liveTrayItem.Click+=delegate {SetLiveTrayIcon(liveTrayItem.IsChecked);};
-      traySidebarPinItem=Menu("sidebarPinned",true);traySidebarPinItem.Click+=delegate {SetSidebarPinned(traySidebarPinItem.IsChecked);};
-      trayMenu.Items.Add(MenuSeparator());trayMenu.Items.Add(traySidebarPinItem);trayMenu.Items.Add(liveTrayItem);trayMenu.Items.Add(taskbarTrayGroup);
-      trayMenu.Items.Add(MenuSeparator());var stop=Menu("stop");stop.Click+=delegate {Close();};trayMenu.Items.Add(stop);
-      trayMenu.Items.Clear();
+      var stop=Menu("stop");stop.Click+=delegate {Close();};
       trayMenu.Items.Add(refresh);trayMenu.Items.Add(trayResetsItem);trayMenu.Items.Add(MenuSeparator());
       var content=Menu("panelContent");content.Items.Add(trayShowResetsItem);content.Items.Add(trayShowCreditsItem);content.Items.Add(QuotaVisibilityMenu());trayMenu.Items.Add(content);
-      var placement=Menu("placement");placement.Items.Add(traySidebarPinItem);placement.Items.Add(liveTrayItem);placement.Items.Add(MenuSeparator());placement.Items.Add(taskbarTrayGroup);trayMenu.Items.Add(placement);
+      trayMenu.Items.Add(PlacementMenu(taskbarTrayGroup,liveTrayItem,Menu("full",true),Menu("compact",true),Menu("ultra",true)));
       trayMenu.Items.Add(MenuSeparator());trayMenu.Items.Add(pause);trayMenu.Items.Add(stop);
       trayMenuDismiss=new MenuDismissWatcher(Dispatcher,delegate{return trayMenu.IsOpen;},delegate{trayMenu.IsOpen=false;},null);
       trayMenu.Opened+=delegate {SyncMenu();ApplyTrayLanguage();trayMenuDismiss.Start();};
@@ -1201,8 +1125,11 @@ namespace QuotaOverlay {
       string value=data.TryGetValue("availableCount",out count)&&count!=null?Convert.ToString(count,CultureInfo.InvariantCulture):"—";
       string date=Get(data,"date"),time=Get(data,"time"),tone=Get(data,"tone");
       resetsPanelCount.Text="↻ "+value;resetsPanelCount.FontSize=full?16:14;
-      resetsPanelDate.Text=date.Length>=5?date.Substring(0,5):"—";resetsPanelTime.Text=time.Length>0?time:"—";
-      resetsPanelDate.Visibility=ultra?Visibility.Collapsed:Visibility.Visible;resetsPanelTime.Visibility=full?Visibility.Visible:Visibility.Collapsed;
+      hasResetExpiry=value!="0"&&value!="—"&&date.Length>=5&&time.Length>=5;
+      resetsPanelDate.Text=hasResetExpiry?date.Substring(0,5):"";
+      resetsPanelTime.Text=hasResetExpiry?time:"";
+      resetsPanelDate.Visibility=!ultra&&hasResetExpiry?Visibility.Visible:Visibility.Collapsed;
+      resetsPanelTime.Visibility=full&&hasResetExpiry?Visibility.Visible:Visibility.Collapsed;
       foreach(var text in new[]{resetsPanelCount,resetsPanelDate,resetsPanelTime})text.Foreground=Brush(palette.Tone(tone));
       bool emphasize=showResets&&!showCredits&&!ultra;
       resetsBlock.BorderThickness=new Thickness(0,0,0,emphasize?2:1);
@@ -1224,7 +1151,7 @@ namespace QuotaOverlay {
       System.Windows.Automation.AutomationProperties.SetName(creditsPanelLabel,T("creditsName"));
       creditsPanelBalance.Text=value.Length>0?value:"—";creditsPanelBalance.FontSize=presentationMode=="full"?14:12;
       creditsPanelBalance.Foreground=Brush(palette.Tone(tone));creditsPanelLabel.Foreground=Brush(palette.Secondary);
-      var measured=new FormattedText(creditsPanelBalance.Text,CultureInfo.CurrentCulture,creditsPanelBalance.FlowDirection,new Typeface(creditsPanelBalance.FontFamily,creditsPanelBalance.FontStyle,creditsPanelBalance.FontWeight,creditsPanelBalance.FontStretch),creditsPanelBalance.FontSize,creditsPanelBalance.Foreground);
+      var measured=new FormattedText(creditsPanelBalance.Text,CultureInfo.CurrentCulture,creditsPanelBalance.FlowDirection,new Typeface(creditsPanelBalance.FontFamily,creditsPanelBalance.FontStyle,creditsPanelBalance.FontWeight,creditsPanelBalance.FontStretch),creditsPanelBalance.FontSize,creditsPanelBalance.Foreground,VisualTreeHelper.GetDpi(creditsPanelBalance).PixelsPerDip);
       double available=Layout.PanelWidth-panel.Padding.Left-panel.Padding.Right-panel.BorderThickness.Left-panel.BorderThickness.Right;
       if(measured.WidthIncludingTrailingWhitespace>available)creditsPanelBalance.FontSize*=available/measured.WidthIncludingTrailingWhitespace;
       bool emphasize=presentationMode!="ultra";creditsBlock.BorderBrush=Brush(emphasize?palette.Secondary:palette.Divider);creditsBlock.BorderThickness=new Thickness(0,0,0,emphasize?2:1);
@@ -1411,37 +1338,35 @@ namespace QuotaOverlay {
       updateDialog=dialog;showUpdateDialog(dialog);
     }
     static string Get(Dictionary<string,object> row,string key) { return row.ContainsKey(key)?Convert.ToString(row[key]):""; }
-    void SetSidebarPinned(bool pinned) {
-      double? x=!pinned&&sidebarPinned?null:floatingX,y=!pinned&&sidebarPinned?null:floatingY;
-      if(!pinned&&sidebarPinned&&lastSidebarFrame!=null&&lastSidebarFrame.Valid) {
-        var f=lastSidebarFrame;double margin=4*f.Scale;
-        var free=Layout.PlaceFloating(f.Origin.X,f.Origin.Y,f.Rect.Right-f.Rect.Left,f.Rect.Bottom-f.Rect.Top,f.Scale,preferredMode,null,null,showResets,showCredits,staleRowCount,ShortLayout);
-        x=Layout.PositionForBottom(f.Placement.X+free.Width,f.Origin.X+margin,f.Rect.Right-f.Rect.Left-2*margin,free.Width);
-        y=Layout.PositionForBottom(f.Placement.Y+free.Height,f.Origin.Y+margin,f.Rect.Bottom-f.Rect.Top-2*margin,free.Height);
-      }
-      try{Preferences.Update(settingsFile,p=>{p["sidebarPinned"]=pinned;p["floatingX"]=x;p["floatingY"]=y;});}catch{SyncMenu();return;}
-      sidebarPinned=pinned;floatingX=x;floatingY=y;SyncMenu();lastState="";UpdatePlacement();
+    void HeaderSettingsChanged() {
+      CloseHeaderDetails();
+      lastState="";pendingPreview=true;UpdatePlacement();
     }
     void ResetSidebarPosition() {
-      try{Preferences.Update(settingsFile,p=>{if(sidebarPinned)p["sidebarPosition"]=null;else{p["floatingX"]=null;p["floatingY"]=null;}});}catch{return;}
-      if(sidebarPinned)sidebarPosition=null;else{floatingX=null;floatingY=null;}lastState="";UpdatePlacement();
+      SetHeaderPreferences(DefaultOrientation,DefaultPlacement,headerMode,true);
     }
     void MoveSidebarTo(double x,double y) {
-      var frame=lastSidebarFrame;if(frame==null)return;
-      if(sidebarPinned) {
-        double extent=frame.Rect.Bottom-frame.Rect.Top-frame.Placement.Height;
-        if(extent>0)sidebarPosition=Math.Max(0,Math.Min(1,(y-frame.Origin.Y)/extent));
-      }else{
-        double margin=4*frame.Scale;
-        floatingX=Layout.PositionForBottom(x+frame.Placement.Width,frame.Origin.X+margin,frame.Rect.Right-frame.Rect.Left-2*margin,frame.Placement.Width);
-        floatingY=Layout.PositionForBottom(y+frame.Placement.Height,frame.Origin.Y+margin,frame.Rect.Bottom-frame.Rect.Top-2*margin,frame.Placement.Height);
+      var frame=lastSidebarFrame;if(frame==null||!frame.Show)return;
+      if(OnTopBar) {
+        // Store a fraction of the available travel so resizing or switching
+        // modes never moves either end of the panel over a window control.
+        if(frame.Slot==null)return;
+        var position=frame.Slot.PositionForLeft(x-frame.Origin.X,frame.Rect.Right-frame.Rect.Left,frame.Placement.Width);
+        if(!position.HasValue)return;
+        topBarPosition=position;
+        SyncTargetFrame();
+        return;
       }
+      if(HeaderPinned)return;
+      double margin=4*frame.Scale;
+      floatingX=Layout.PositionForBottom(x+frame.Placement.Width,frame.Origin.X+margin,frame.Rect.Right-frame.Rect.Left-2*margin,frame.Placement.Width);
+      floatingY=Layout.PositionForBottom(y+frame.Placement.Height,frame.Origin.Y+margin,frame.Rect.Bottom-frame.Rect.Top-2*margin,frame.Placement.Height);
       SyncTargetFrame();
     }
     void BeginSidebarPointer(object sender,MouseButtonEventArgs e){
       Native.Point point;if(closing||lastSidebarFrame==null||!lastSidebarFrame.Show||!Native.GetCursorPos(out point))return;
       sidebarSuppressClick=false;sidebarPointer=true;sidebarDragged=false;sidebarPointerX=point.X;sidebarPointerY=point.Y;sidebarPointerOffset=point.Y-lastSidebarFrame.Placement.Y;sidebarPointerOffsetX=point.X-lastSidebarFrame.Placement.X;
-      if(!panel.CaptureMouse())sidebarPointer=false;e.Handled=true;
+      if(!((UIElement)sender).CaptureMouse())sidebarPointer=false;e.Handled=true;
     }
     void MoveSidebarPointer(object sender,MouseEventArgs e){
       if(!sidebarPointer||e.LeftButton!=MouseButtonState.Pressed||lastSidebarFrame==null)return;
@@ -1450,13 +1375,28 @@ namespace QuotaOverlay {
       sidebarDragged=true;MoveSidebarTo(point.X-sidebarPointerOffsetX,point.Y-sidebarPointerOffset);e.Handled=true;
     }
     void EndSidebarPointer(object sender,MouseButtonEventArgs e){
-      if(!sidebarPointer){if(!sidebarSuppressClick)ToggleMode();sidebarSuppressClick=false;e.Handled=true;return;}bool moved=sidebarDragged;sidebarPointer=false;sidebarDragged=false;if(panel.IsMouseCaptured)panel.ReleaseMouseCapture();
-      if(moved&&lastSidebarFrame!=null){var frame=lastSidebarFrame;MoveSidebarTo(frame.Placement.X,frame.Placement.Y);try{Preferences.Update(settingsFile,p=>{if(sidebarPinned)p["sidebarPosition"]=sidebarPosition;else{p["floatingX"]=floatingX;p["floatingY"]=floatingY;}});}catch{}lastState="";}
+      if(!sidebarPointer){if(!sidebarSuppressClick)ToggleMode();sidebarSuppressClick=false;e.Handled=true;return;}
+      bool moved=sidebarDragged;sidebarPointer=false;sidebarDragged=false;
+      var source=(UIElement)sender;if(source.IsMouseCaptured)source.ReleaseMouseCapture();
+      if(moved)SaveDragPosition();
       else ToggleMode();e.Handled=true;
     }
+    void SaveDragPosition() {
+      try {
+        Preferences.Update(settingsFile,p=>{
+          if(OnTopBar)p["topBarPosition"]=topBarPosition;
+          else if(!HeaderPinned){p["floatingX"]=floatingX;p["floatingY"]=floatingY;}
+        });
+      }catch{}
+      lastState="";
+    }
     bool IsTarget(IntPtr window) {
-      if(targetMatcher!=null)return targetMatcher(window);
       if(window==IntPtr.Zero||!Native.IsWindowVisible(window))return false;
+      // ChatGPT's click-through overlay can be listed before the main window
+      // with the same process and caption when we start in the background.
+      const long transparentTool=0x00000020L|0x00000080L; // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+      if((Native.GetWindowLongPtr(window,-20).ToInt64()&transparentTool)==transparentTool)return false;
+      if(targetMatcher!=null)return targetMatcher(window);
       uint id;Native.GetWindowThreadProcessId(window,out id);
       try {
         // .NET Framework ProcessName enumerates the process table. Attachment
@@ -1468,6 +1408,7 @@ namespace QuotaOverlay {
     }
     sealed class TargetFrame {
       internal bool Valid,AppPresent,AppReady,Show;
+      internal HeaderSlot Slot;
       internal double Scale;
       internal Native.Rect Rect;
       internal Native.Point Origin;
@@ -1484,21 +1425,40 @@ namespace QuotaOverlay {
       if(appPresent){Native.DwmGetWindowAttribute(target,14,out cloaked,4);appPresent=cloaked==0;}
       bool appReady=appStartup.Ready(target,appPresent,NowMilliseconds());
       double scale=valid?Native.GetDpiForWindow(target)/96.0:1;
-      var placement=Layout.Place(origin.X,origin.Y,rect.Right-rect.Left,rect.Bottom-rect.Top,scale,preferredMode,showResets,showCredits,staleRowCount,ShortLayout);
-      var controls=valid&&sidebarPinned&&targetMatcher==null?sidebarGeometry.Read(target,rect.Right-rect.Left,rect.Bottom-rect.Top,scale):null;
-      if(valid&&sidebarPinned&&targetMatcher==null)placement=Layout.PlaceInAvailableRail(origin.X,origin.Y,rect.Right-rect.Left,rect.Bottom-rect.Top,scale,preferredMode,controls,sidebarPosition,showResets,showCredits,staleRowCount,ShortLayout);
-      if(valid&&!sidebarPinned)placement=Layout.PlaceFloating(origin.X,origin.Y,rect.Right-rect.Left,rect.Bottom-rect.Top,scale,preferredMode,floatingX,floatingY,showResets,showCredits,staleRowCount,ShortLayout);
-      bool modeChanged=presentationMode!=placement.Mode;
-      if(modeChanged)SetMode(placement.Mode);
+      int width=rect.Right-rect.Left,height=rect.Bottom-rect.Top;
+      var placement=new Placement();
+      HeaderSlot slot=null;
+      string previousHeaderMode=activeHeaderMode;
+      bool modeChanged=false;
+      sidebarStatus="waiting";
+      if(valid&&Horizontal) {
+        double full=HeaderPanelWidth("full"),small=HeaderPanelWidth("compact"),tiny=HeaderPanelWidth("ultra");
+        if(HeaderPinned) {
+          slot=readHeader(target,width,scale,headerPlacement);
+          if(slot!=null)placement=slot.Place(origin.X,origin.Y,width,height,scale,headerMode,full,small,tiny,OnTopBar?topBarPosition:null);
+        }else placement=HeaderSlot.Floating(origin.X,origin.Y,width,height,scale,headerMode,full,small,tiny,floatingX,floatingY);
+        if(placement.Visible)activeHeaderMode=placement.Mode;
+        else sidebarStatus=HeaderPinned&&slot==null?"geometry-unavailable":"insufficient-space";
+      } else if(!Horizontal) {
+        activeHeaderMode=null;
+        if(valid) {
+          placement=Layout.PlaceFloating(origin.X,origin.Y,width,height,scale,preferredMode,floatingX,floatingY,showResets,showCredits,staleRowCount,ShortLayout);
+          modeChanged=presentationMode!=placement.Mode;
+          if(modeChanged)SetMode(placement.Mode);
+        }
+      }
+      modeChanged|=previousHeaderMode!=activeHeaderMode;
+      if(modeChanged||lastSidebarFrame==null||lastSidebarFrame.Placement.X!=placement.X||
+        lastSidebarFrame.Placement.Y!=placement.Y||lastSidebarFrame.Placement.Width!=placement.Width)CloseHeaderDetails();
+      RefreshHeaderPanel();
       bool preview=valid&&snapPreview.Active(target,NowMilliseconds());
       bool show=valid&&!paused&&placement.Visible&&appReady&&!preview;
       if(preview)sidebarStatus="snap-preview";
-      if(valid&&sidebarPinned&&targetMatcher==null&&controls==null)sidebarStatus="geometry-unavailable";
       if(show) {
         if(!base.IsVisible)Show();ApplyAttachedPlacement(hwnd,target,placement,optionsMenu.IsOpen);sidebarStatus="window";
-      } else if(base.IsVisible)Hide();
+      } else if(base.IsVisible){CloseHeaderDetails();Hide();}
       if(modeChanged)pendingPreview=true;
-      return lastSidebarFrame=new TargetFrame {Valid=valid,AppPresent=appPresent,AppReady=appReady,Show=show,Scale=scale,Rect=rect,Origin=origin,Placement=placement};
+      return lastSidebarFrame=new TargetFrame {Valid=valid,AppPresent=appPresent,AppReady=appReady,Show=show,Scale=scale,Rect=rect,Origin=origin,Placement=placement,Slot=slot};
       }finally{placing=false;}
     }
     void UpdatePlacement() {
@@ -1509,20 +1469,30 @@ namespace QuotaOverlay {
       RefreshTheme(false);
       IntPtr foreground=Native.GetForegroundWindow();
       IntPtr root=Native.GetAncestor(foreground,3);
+      var previousTarget=target;
       if(IsTarget(root))target=root;
       else if(target==IntPtr.Zero||!Native.IsWindow(target)) {
         Native.EnumWindows(delegate(IntPtr w,IntPtr p){ if(IsTarget(w)) {var title=new StringBuilder(256);Native.GetWindowText(w,title,256);if(title.Length>0){target=w;return false;}}return true;},IntPtr.Zero);
       }
+      if(target!=previousTarget)CloseHeaderDetails();
       var frame=SyncTargetFrame();if(frame==null)return;
       bool valid=frame.Valid,appPresent=frame.AppPresent,appReady=frame.AppReady,show=frame.Show;
       double scale=frame.Scale;var rect=frame.Rect;var origin=frame.Origin;var placement=frame.Placement;
       if(!appSignalSent||lastAppReady!=appReady){appSignalSent=true;lastAppReady=appReady;Command(appReady?"app-open":"app-closed");}
       if(pendingPreview) {pendingPreview=false;UpdateLayout();SavePreview();}
       IntPtr owner=Native.GetWindowLongPtr(hwnd,-8);uint ownerProcess=0;if(owner!=IntPtr.Zero)Native.GetWindowThreadProcessId(owner,out ownerProcess);
-      var state=new {updateAvailable=updateAvailable,updateDotVisible=updateDot.Visibility==Visibility.Visible,updateDotPreview=updateDotPreviewTimer!=null,sidebar=new {geometry=sidebarGeometry.Debug,attached=false,host="window",status=sidebarStatus,parent=0L,pinned=sidebarPinned,backgroundOpacity=sidebarBackgroundOpacity,position=sidebarPosition,floatingX=floatingX,floatingY=floatingY},backgroundTransparency=backgroundTransparency,taskbar=new {enabled=taskbarEnabled,side=taskbarSide,position=taskbarPosition,visible=taskbarWindow!=null&&taskbarWindow.IsVisible,status=taskbarWindow==null?null:taskbarWindow.PlacementStatus},targetVisible=valid,topmost=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&8)!=0,targetTopmost=(Native.GetWindowLongPtr(target,-20).ToInt64()&8)!=0,language=language,appReady=appReady,appPresent=appPresent,startupDelayMs=AppStartupGate.DelayMilliseconds,autoStartEnabled=autoStartEnabled,visible=show,paused=paused,compact=compact,preferredCompact=preferCompact,mode=presentationMode,preferredMode=preferredMode,quotaVisibility=quotaVisibility,shortLayout=ShortLayout,taskbarContent=taskbarContent,showResets=showResets,showCredits=showCredits,theme=new {mode=themeMode,effective=effectiveTheme,appPreference=themeResolver.AppPreference,source=themeResolver.Source},target=target.ToInt64(),foreground=foreground.ToInt64(),owner=owner.ToInt64(),ownerProcess=ownerProcess,process=Process.GetCurrentProcess().Id,dpi=scale*96,client=new {x=origin.X,y=origin.Y,width=rect.Right-rect.Left,height=rect.Bottom-rect.Top},panel=new {x=placement.X,y=placement.Y,width=placement.Width,height=placement.Height},noActivate=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&0x08000000)!=0,clickThrough=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&0x20)!=0,clickToToggle=true,hoverTooltipEnabled=ToolTipService.GetIsEnabled(panel),progress=new {indicatorMode=fullProgressMode,fullEnabled=showFullProgress,fullMode=fullProgressMode,fullWindow=contourWindow,compactEnabled=showCompactProgress,compactWindow=contourWindow,ultraEnabled=showUltraProgress,ultraWindow=contourWindow,shortRemaining=remainingQuota[0],weeklyRemaining=remainingQuota[1]},view=view};
+      string shownMode=Horizontal?(activeHeaderMode??headerMode):presentationMode;
+      string selectedMode=Horizontal?headerMode:preferredMode;
+      var state=new {updateAvailable=updateAvailable,updateDotVisible=updateDot.Visibility==Visibility.Visible,updateDotPreview=updateDotPreviewTimer!=null,sidebar=new {geometry=HeaderPinned?headerGeometry.Describe(frame.Slot,headerPlacement):null,orientation=orientation,placement=headerPlacement,headerMode=headerMode,activeHeaderMode=Horizontal&&placement.Visible?activeHeaderMode:null,attached=false,host="window",status=sidebarStatus,parent=0L,pinned=sidebarPinned,backgroundOpacity=sidebarBackgroundOpacity,position=sidebarPosition,topBarPosition=topBarPosition,floatingX=floatingX,floatingY=floatingY},backgroundTransparency=backgroundTransparency,taskbar=new {enabled=taskbarEnabled,side=taskbarSide,position=taskbarPosition,visible=taskbarWindow!=null&&taskbarWindow.IsVisible,status=taskbarWindow==null?null:taskbarWindow.PlacementStatus},targetVisible=valid,topmost=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&8)!=0,targetTopmost=(Native.GetWindowLongPtr(target,-20).ToInt64()&8)!=0,language=language,appReady=appReady,appPresent=appPresent,startupDelayMs=AppStartupGate.DelayMilliseconds,autoStartEnabled=autoStartEnabled,visible=show,paused=paused,compact=shownMode!="full",preferredCompact=selectedMode!="full",mode=shownMode,preferredMode=selectedMode,quotaVisibility=quotaVisibility,shortLayout=ShortLayout,taskbarContent=taskbarContent,showResets=showResets,showCredits=showCredits,theme=new {mode=themeMode,effective=effectiveTheme,appPreference=themeResolver.AppPreference,source=themeResolver.Source},target=target.ToInt64(),foreground=foreground.ToInt64(),owner=owner.ToInt64(),ownerProcess=ownerProcess,process=Process.GetCurrentProcess().Id,dpi=scale*96,client=new {x=origin.X,y=origin.Y,width=rect.Right-rect.Left,height=rect.Bottom-rect.Top},panel=new {x=placement.X,y=placement.Y,width=placement.Width,height=placement.Height},noActivate=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&0x08000000)!=0,clickThrough=(Native.GetWindowLongPtr(hwnd,-20).ToInt64()&0x20)!=0,clickToToggle=true,clickForDetails=false,hoverTooltipEnabled=ToolTipService.GetIsEnabled(panel),progress=new {indicatorMode=fullProgressMode,fullEnabled=showFullProgress,fullMode=fullProgressMode,fullWindow=contourWindow,compactEnabled=showCompactProgress,compactWindow=contourWindow,ultraEnabled=showUltraProgress,ultraWindow=contourWindow,shortRemaining=remainingQuota[0],weeklyRemaining=remainingQuota[1]},view=view};
       string encoded=json.Serialize(state);
       diagnosticState=state;
-      if(encoded!=lastState){lastState=encoded;try{File.WriteAllText(stateFile,encoded,Encoding.UTF8);stateWriteError="";}catch(Exception error){stateWriteError=error.GetType().Name+":"+error.HResult.ToString();}}
+      // Stationary headers still need a heartbeat for the live status check.
+      long now=NowMilliseconds();
+      if(encoded!=lastState||now-lastStateWrite>=5000) {
+        lastState=encoded;lastStateWrite=now;
+        try{File.WriteAllText(stateFile,encoded,Encoding.UTF8);stateWriteError="";}
+        catch(Exception error){stateWriteError=error.GetType().Name+":"+error.HResult.ToString();}
+      }
       if(pendingStartupCheckpoint){pendingStartupCheckpoint=false;StartupCheckpoint("received-data");}
     }
     internal static void ApplyNativePlacement(IntPtr handle,Placement placement,bool menuOpen) {
@@ -1552,16 +1522,18 @@ namespace QuotaOverlay {
     void SavePreview() {
       // Capture only our own WPF visual, never the desktop or another application.
       try {
-        double height=panel.Height;
+        RefreshHeaderPanel();
+        var visual=CurrentPanelVisual;
+        double height=visual.Height,width=visual.Width;
         // Never rearrange the attached visual for a diagnostic image. Doing so
         // overwrites its live bottom offset and breaks the parent's layout cache.
-        if(PresentationSource.FromVisual(surface)==null) {
-          surface.Measure(new Size(Layout.PanelWidth,height));surface.Arrange(new Rect(0,0,Layout.PanelWidth,height));
+        if(PresentationSource.FromVisual(visual)==null) {
+          visual.Measure(new Size(width,height));visual.Arrange(new Rect(0,0,width,height));
         }
-        surface.UpdateLayout();
+        visual.UpdateLayout();
         var snapshot=new DrawingVisual();
-        using(var drawing=snapshot.RenderOpen())drawing.DrawRectangle(new VisualBrush(surface) {Stretch=Stretch.Fill,AutoLayoutContent=false},null,new Rect(0,0,Layout.PanelWidth,height));
-        var image=new RenderTargetBitmap((int)Layout.PanelWidth*3,(int)height*3,288,288,PixelFormats.Pbgra32);image.Render(snapshot);
+        using(var drawing=snapshot.RenderOpen())drawing.DrawRectangle(new VisualBrush(visual) {Stretch=Stretch.Fill,AutoLayoutContent=false},null,new Rect(0,0,width,height));
+        var image=new RenderTargetBitmap((int)width*3,(int)height*3,288,288,PixelFormats.Pbgra32);image.Render(snapshot);
         var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));
         using(var stream=File.Create(Path.Combine(Path.GetDirectoryName(stateFile),"panel.png")))encoder.Save(stream);previewError="";
       }catch(Exception error){previewError=error.GetType().Name+":"+error.HResult.ToString();}
